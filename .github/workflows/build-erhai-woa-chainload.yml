@@ -86,24 +86,24 @@ jobs:
       - name: Cache firmware build inputs
         uses: actions/cache@v4
         with:
-          path: build/fw-inputs
+          path: ${{ runner.temp }}/erhai-fw-inputs
           key: erhai-fw-inputs-${{ hashFiles('pins/firmware.lock.toml', 'pins/kernel-build.lock.toml') }}
 
       - name: Build custom UniXNU.efi (5-card picker + Windows icon)
         run: |
-          mkdir -p build/fw-inputs build/fw-out
+          mkdir -p "${{ runner.temp }}/erhai-fw-inputs" "${{ runner.temp }}/erhai-fw-out"
           python3 tools/build firmware \
-            --inputs build/fw-inputs \
-            --output build/fw-out \
+            --inputs "${{ runner.temp }}/erhai-fw-inputs" \
+            --output "${{ runner.temp }}/erhai-fw-out" \
             --esp
-          ls -lh build/fw-out/UniXNU.efi
-          sha256sum build/fw-out/UniXNU.efi
+          ls -lh "${{ runner.temp }}/erhai-fw-out/UniXNU.efi"
+          sha256sum "${{ runner.temp }}/erhai-fw-out/UniXNU.efi"
 
       - name: Upload erhai-win-unixnu-efi artifact
         uses: actions/upload-artifact@v4
         with:
           name: erhai-win-unixnu-efi
-          path: build/fw-out/UniXNU.efi
+          path: ${{ runner.temp }}/erhai-fw-out/UniXNU.efi
           if-no-files-found: error
 
   build-installer-img:

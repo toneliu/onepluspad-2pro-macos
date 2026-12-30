@@ -338,9 +338,18 @@ static void hline(lv_obj_t *p, int w)
     box(p, 0, 0, w, 2, C_BDR, -1, 0, 0);
 }
 
+static char device_model[32];
+
+static const char *product_name(void)
+{
+    return !strcmp(device_model, "OPD2409") ? "OPPO Pad 4 Pro" : T(S_PRODUCT);
+}
+
 static void frame(void)
 {
-    lv_obj_t *l = text(root, T(S_HEADER), F44, C_MUTED, 0);
+    char hdr[128];
+    snprintf(hdr, sizeof hdr, "%s · %s", product_name(), lang ? "macOS Installer" : "macOS 安装");
+    lv_obj_t *l = text(root, hdr, F44, C_MUTED, 0);
     lv_obj_set_pos(l, M, 38);
     box(root, 0, 138, W, 2, C_BDR, -1, 0, 0);
     l = text(root, T(S_FOOTER), F44, C_MUTED, 0);
@@ -556,7 +565,7 @@ static void build_welcome(const cJSON *m)
     lv_obj_align(card, LV_ALIGN_RIGHT_MID, -M, 0);
     lv_obj_t *t = text(card, T(S_THIS_TABLET), F44, C_MUTED, 0);
     lv_obj_set_style_pad_bottom(t, 24, 0);
-    snprintf(a, sizeof a, "%s · %s", T(S_PRODUCT), jstr(dev, "model") ? jstr(dev, "model") : "");
+    snprintf(a, sizeof a, "%s · %s", product_name(), jstr(dev, "model") ? jstr(dev, "model") : "");
     device_row(card, T(S_MODEL), a, C_FG);
     hline(card, 1112);
     snprintf(a, sizeof a, "%d GB · %d GB", (int)jnum(dev, "ram_gb", 0), (int)jnum(dev, "disk_gb", 0));
@@ -625,7 +634,7 @@ static void select_layout(const cJSON *m, const char *id)
             continue;
         cJSON_ArrayForEach(p, cJSON_GetObjectItemCaseSensitive(opt, "parts")) {
             const cJSON *system = cJSON_GetArrayItem(p, 0), *gb = cJSON_GetArrayItem(p, 1), *least = cJSON_GetArrayItem(p, 2);
-            if (shares == 3 || !cJSON_IsString(system) || !cJSON_IsNumber(gb))
+            if (shares == 4 || !cJSON_IsString(system) || !cJSON_IsNumber(gb))
                 break;
             share[shares].id = system->valuestring;
             share[shares].gb = gb->valueint;
@@ -757,9 +766,16 @@ static void on_bar(lv_event_t *e)
     lv_indev_get_point(lv_indev_active(), &p);
     int all = total_gb(), at = (int)((int64_t)(p.x - M) * all / BAR_W), before = 0;
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
-        dragged = 0;
-        if (shares == 3 && abs(at - share[0].gb - share[1].gb) < abs(at - share[0].gb))
-            dragged = 1;
+        int acc = 0, best_d = 0x7fffffff, best_i = 0;
+        for (int i = 0; i < shares - 1; i++) {
+            acc += share[i].gb;
+            int d = abs(at - acc);
+            if (d < best_d) {
+                best_d = d;
+                best_i = i;
+            }
+        }
+        dragged = best_i;
     }
     for (int i = 0; i < dragged; i++)
         before += share[i].gb;
@@ -852,22 +868,26 @@ static void build_layouts(const cJSON *m)
     int cols = (opt_count > 4) ? 3 : 2;
     int gap_x = (cols == 3) ? 56 : 72;
     int cw = (cols == 3) ? 960 : 1460;
-    int ch = (opt_count > 6) ? 340 : (cols == 3) ? 490 : 520;
-    int gap_y = (opt_count > 6) ? 36 : 56;
+    int ch = (cols == 3) ? 350 : 520;
+    int gap_y = (cols == 3) ? 32 : 56;
+    int pad_x = (cols == 3) ? 48 : 64;
+    int tw = cw - 2 * pad_x;
     const cJSON *opt;
     cJSON_ArrayForEach(opt, options) {
         const char *id = jstr(opt, "id");
         if (!id || i >= 9)
             continue;
         int sel = !strcmp(id, sel_layout);
+        const cJSON *parts = cJSON_GetObjectItemCaseSensitive(opt, "parts"), *p;
+        int n = cJSON_GetArraySize(parts);
         lv_obj_t *card = box(root, M + (i % cols) * (cw + gap_x), 400 + (i / cols) * (ch + gap_y), cw, ch,
                              sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 5 : 2, 32);
         lv_obj_set_clickable(card, true);
         lv_obj_add_event_cb(card, on_layout, LV_EVENT_CLICKED, (void *)id);
-        l = text(card, layout_text(id, b, sizeof b), F64, C_FG, 0);
-        lv_obj_set_pos(l, 64, 56);
+        int title_font = (cols == 3) ? ((n >= 4) ? F44 : F52) : F64;
+        l = text(card, layout_text(id, b, sizeof b), title_font, C_FG, (cols == 3) ? tw : 0);
+        lv_obj_set_pos(l, pad_x, (cols == 3) ? 34 : 56);
 
-        const cJSON *parts = cJSON_GetObjectItemCaseSensitive(opt, "parts"), *p;
         double total = 0;
         a[0] = 0;
         int k = 0;
@@ -878,22 +898,23 @@ static void build_layouts(const cJSON *m)
             total += gb;
             size_t len = strlen(a);
             const cJSON *pid = cJSON_GetArrayItem(p, 0);
-            snprintf(a + len, sizeof a - len, "%s%s %d GB", len ? "  ·  " : "",
+            snprintf(a + len, sizeof a - len, "%s%s %d GB", len ? ((cols == 3) ? " · " : "  ·  ") : "",
                      name_of(SYSTEM_NAMES, cJSON_IsString(pid) ? pid->valuestring : "?"), (int)gb);
         }
-        l = text(card, a, F44, C_MUTED, 0);
-        lv_obj_set_pos(l, 64, 170);
+        l = text(card, a, (cols == 3) ? F36 : F44, C_MUTED, (cols == 3) ? tw : 0);
+        lv_obj_set_pos(l, pad_x, (cols == 3) ? 110 : 170);
 
-        int bw = cw - 128, x = 0, n = cJSON_GetArraySize(parts);
+        int bh = (cols == 3) ? 52 : 64;
+        int bw = tw, x = 0;
         k = 0;
-        lv_obj_t *bar = box(card, 64, ch - 64 - 64, bw, 64, C_WELL, -1, 0, 32);
+        lv_obj_t *bar = box(card, pad_x, ch - ((cols == 3) ? 40 : 64) - bh, bw, bh, C_WELL, -1, 0, bh / 2);
         lv_obj_set_style_clip_corner(bar, true, 0);
         cJSON_ArrayForEach(p, parts) {
             const cJSON *pid = cJSON_GetArrayItem(p, 0), *v = cJSON_GetArrayItem(p, 1);
             double gb = sel && k < shares ? share[k].gb : cJSON_IsNumber(v) ? v->valuedouble : 0;
             int w = (++k == n || total <= 0) ? bw - x : (int)(bw * gb / total);
             if (w > 8)
-                box(bar, x, 0, w - (k == n ? 0 : 6), 64, part_color(cJSON_IsString(pid) ? pid->valuestring : NULL), -1, 0, 0);
+                box(bar, x, 0, w - (k == n ? 0 : 6), bh, part_color(cJSON_IsString(pid) ? pid->valuestring : NULL), -1, 0, 0);
             x += w;
         }
         i++;
@@ -1647,6 +1668,11 @@ void ui_show(cJSON *m)
         return;
     }
     int entering = strcmp(s, cur_screen) != 0;
+    if (!strcmp(s, "welcome")) {
+        const char *mdl = jstr(cJSON_GetObjectItemCaseSensitive(m, "device"), "model");
+        if (mdl && mdl[0])
+            snprintf(device_model, sizeof device_model, "%s", mdl);
+    }
     if (!strcmp(s, "layouts")) {
         select_layout(m, jstr(m, "selected") ? jstr(m, "selected") : "");
         snprintf(sel_region, sizeof sel_region, "%s", jstr(m, "region") ? jstr(m, "region") : "");

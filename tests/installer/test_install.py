@@ -875,6 +875,9 @@ class Acceptance(unittest.TestCase):
             'android-macos': 'macos',
             'linux-macos': 'linux-macos',
             'android-linux-macos': 'linux-macos',
+            'macos-windows': 'windows-macos',
+            'android-macos-windows': 'windows-macos',
+            'android-linux-macos-windows': 'linux-windows-macos',
         }
         for layout in LAYOUTS:
             result = plan(table, layout, 50 * GIB)
@@ -887,7 +890,7 @@ class Acceptance(unittest.TestCase):
                 self.assertLess(a.last, b.first)
             self.assertTrue(all(p.first % ALIGN == 0 for p in result.parts[15:]))
             self.assertTrue(all(p.name in main.TYPES for p in result.parts[14:]))
-            if 'linux' in LAYOUT_SYSTEMS[layout]:
+            if 'linux' in LAYOUT_SYSTEMS[layout] and 'windows' not in LAYOUT_SYSTEMS[layout]:
                 linux = sum(p.size for p in result.parts if p.name.startswith('linux_'))
                 macos = sum(p.size for p in result.parts if p.name.startswith('macos'))
                 self.assertLessEqual(abs(linux - macos), ALIGN * SECTOR)
@@ -1759,6 +1762,8 @@ class Acceptance(unittest.TestCase):
     def test_update_layout_before_writes(self):
         for layout, systems in LAYOUT_SYSTEMS.items():
             sizes = dict(android_gib=16, linux_gib=80) if 'linux' in systems else dict(android_gib=96)
+            if 'windows' in systems:
+                sizes['windows_gib'] = 64
             bundle, manifest = self.make_bundle(layout, self.root / 'candidate', **sizes)
             for apply in (False, True):
                 for mismatch in ('Android', 'Stage0 and Android', 'Linux', 'partition size', 'memory map'):
@@ -1773,12 +1778,22 @@ class Acceptance(unittest.TestCase):
                             app.channel.live['boot_a'] = (self.hooked_macos_boot if 'android' in systems
                                                           else self.hooked_android_boot)
                         elif mismatch == 'Linux':
-                            other = 'macos' if 'linux' in systems else 'linux-macos'
-                            app.channel.table = installed_table(other, android_gib=96 if other == 'macos' else 16,
-                                                                linux_gib=None if other == 'macos' else 80)
+                            if 'windows' in systems:
+                                other = 'macos-windows' if 'linux' in systems else 'android-linux-macos-windows'
+                                other_sizes = dict(android_gib=96 if other == 'macos-windows' else 16,
+                                                   linux_gib=None if other == 'macos-windows' else 80,
+                                                   windows_gib=64)
+                            else:
+                                other = 'macos' if 'linux' in systems else 'linux-macos'
+                                other_sizes = dict(android_gib=96 if other == 'macos' else 16,
+                                                   linux_gib=None if other == 'macos' else 80)
+                            app.channel.table = installed_table(other, **other_sizes)
                             self.assertEqual(app.channel.table.part(MACOS_NAME).size, app.manifest['store_bytes'])
                         elif mismatch == 'partition size':
-                            app.channel.table = installed_table(layout, android_gib=32)
+                            ps = dict(android_gib=32)
+                            if 'windows' in systems:
+                                ps['windows_gib'] = 64
+                            app.channel.table = installed_table(layout, **ps)
                         else:
                             app.channel.files['/sys/firmware/fdt'] = b'not-a-valid-dtb'
                         with self.assertRaisesRegex(ValueError, mismatch.split(' and ')[-1]):

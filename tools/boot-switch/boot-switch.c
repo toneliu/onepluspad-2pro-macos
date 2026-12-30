@@ -74,6 +74,9 @@ static int parse_target(const char *s, const char **canonical, unsigned *id_out)
     if (!s) return -1;
     if (strcasecmp(s, "android") == 0) { *canonical = "android"; *id_out = STAGE0_ID_ANDROID; return 0; }
     if (strcasecmp(s, "macos") == 0)   { *canonical = "macos";   *id_out = STAGE0_ID_MACOS;   return 0; }
+    if (strcasecmp(s, "windows") == 0 || strcasecmp(s, "win") == 0 || strcasecmp(s, "win11") == 0) {
+        *canonical = "windows"; *id_out = STAGE0_ID_WINDOWS; return 0;
+    }
     if (strcasecmp(s, "linux") == 0 || strcasecmp(s, "ubuntu") == 0) {
         *canonical = "linux"; *id_out = STAGE0_ID_LINUX; return 0;
     }
@@ -671,7 +674,7 @@ int main(int argc, char **argv)
         const char *canonical = NULL;
         unsigned target_id = STAGE0_ID_NONE;
         if (parse_target(opts.target, &canonical, &target_id) != 0 || !stage0_id_is_os(target_id)) {
-            fprintf(stderr, "boot-switch: unknown operating system '%s' (expected macos, linux or android)\n", opts.target);
+            fprintf(stderr, "boot-switch: unknown operating system '%s' (expected macos, windows, linux or android)\n", opts.target);
             return 1;
         }
         if (check_target_installed(target_id, canonical) != 0) return 1;
@@ -704,7 +707,7 @@ int main(int argc, char **argv)
         const char *canonical = NULL;
         unsigned target_id = STAGE0_ID_NONE;
         if (parse_target(opts.target, &canonical, &target_id) != 0) {
-            fprintf(stderr, "boot-switch: unknown boot target '%s' (expected macos, linux, android, menu or fastboot)\n", opts.target);
+            fprintf(stderr, "boot-switch: unknown boot target '%s' (expected macos, windows, linux, android, menu or fastboot)\n", opts.target);
             return 2;
         }
 #ifdef __linux__

@@ -251,7 +251,7 @@ class Server(tablet.Events):
         battery, charging = probe.power()
         layout = self.present_layout()
         systems = list(LAYOUT_SYSTEMS[layout]) if layout else ['android'] + (
-            ['linux'] if probe.existing == 'linux' else [])
+            [s for s in ('windows', 'linux') if probe.existing and s in probe.existing])
         version = (self.esp.get('version') or {}).get('version') if layout else None
         modes = probe.modes(self.esp)
         meminfo = probe.path('/proc/meminfo')
@@ -313,7 +313,8 @@ class Server(tablet.Events):
         return installed and (self.stopped.get('layout') or installed)
 
     def planned(self, layout, sizes):
-        return plan(self.probe.table, layout, 0, android_gib=sizes.get('android'), linux_gib=sizes.get('linux'))
+        return plan(self.probe.table, layout, 0, android_gib=sizes.get('android'),
+                    linux_gib=sizes.get('linux'), windows_gib=sizes.get('windows'))
 
     def sizes_with(self, layout):
         """The GiB of Android and Linux with LAYOUT: chosen, the ones they have now, or the default."""
@@ -423,7 +424,7 @@ class Server(tablet.Events):
         probe = self.probe
         installed = probe.installed_layout()
         had = set(LAYOUT_SYSTEMS[installed]) if installed else {'android'} | (
-            {'linux'} if probe.existing == 'linux' else set())
+            {s for s in ('windows', 'linux') if probe.existing and s in probe.existing})
         layout = self.layout or installed
         keep, erase = [], []
         if self.mode == 'install':
@@ -453,7 +454,9 @@ class Server(tablet.Events):
 
     def reserved(self, layout):
         """The systems whose partitions an installation creates empty, for their own projects to install."""
-        return ['linux'] if self.mode == 'install' and 'linux' in LAYOUT_SYSTEMS[layout] else []
+        if self.mode != 'install':
+            return []
+        return [s for s in ('linux', 'windows') if s in LAYOUT_SYSTEMS[layout]]
 
     def new_progress(self):
         totals = dict(download=self.download_bytes())

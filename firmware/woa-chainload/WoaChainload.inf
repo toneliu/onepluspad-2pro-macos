@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = WoaChainload
+  FILE_GUID                      = 8B2F7D4E-4A91-4C62-9F3D-2E8A71B04C19
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = EfiMain
+
+[Sources]
+  WoaChainload.c
+  WoaTrampoline.S
+  UefiMini.h
+  WoaImageParse.h
+  WoaGunzip.h
+  WoaSha256.h

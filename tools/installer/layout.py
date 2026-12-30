@@ -25,12 +25,14 @@ DEFAULT_DISK = next(iter(DISK_PRESETS))
 APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
+WINDOWS = 'EBD0A0A2-B9E5-4433-87C0-68B6B72699C7'
 ANDROID = '1B81E7E6-F50D-419B-A739-2AEEF8DA3335'
 # Project-defined fixed GPT type GUID for the dedicated macOS NVRAM partition (RFC 4122 v4).
 NVRAM = '7E0056A9-C6BC-4A77-BDBA-D5535F1C827B'
 ESP_NAME = 'macos_esp'
 NVRAM_NAME = 'macos_nvram'
 LINUX_ROOTFS_NAME = 'linux_rootfs'
+WINDOWS_NAME = 'windows'
 MACOS_NAME = 'macos'
 # The boot partitions of slot A an installation backs up and restores, and the bootloader's, which are only kept beside them:
 # a tablet upgraded past its fastboot has nothing else of its own to return to.
@@ -38,10 +40,27 @@ TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
 BOOTLOADER = ('abl_a', 'abl_b', 'engineering_cdt_a', 'engineering_cdt_b')
 LAYOUT_SYSTEMS = runpy.run_path(str(REPO / 'boot/menu/config.py'))['LAYOUTS']
 LAYOUTS = tuple(LAYOUT_SYSTEMS)
-PARTITIONS = {'android': ['userdata'], 'linux': [LINUX_ROOTFS_NAME, 'linux_data'], 'macos': [MACOS_NAME]}
-LEAST_GIB = {'android': CFG['android_gib'], 'linux': CFG['linux_root_gib'] + 1, 'macos': CFG['macos_gib']}
-TYPES = {'userdata': ANDROID, LINUX_ROOTFS_NAME: LINUX, 'linux_data': LINUX,
-         ESP_NAME: EFI, NVRAM_NAME: NVRAM, MACOS_NAME: APFS}
+PARTITIONS = {
+    'android': ['userdata'],
+    'linux': [LINUX_ROOTFS_NAME, 'linux_data'],
+    'windows': [WINDOWS_NAME],
+    'macos': [MACOS_NAME],
+}
+LEAST_GIB = {
+    'android': CFG['android_gib'],
+    'linux': CFG['linux_root_gib'] + 1,
+    'windows': CFG['windows_gib'],
+    'macos': CFG['macos_gib'],
+}
+TYPES = {
+    'userdata': ANDROID,
+    LINUX_ROOTFS_NAME: LINUX,
+    'linux_data': LINUX,
+    WINDOWS_NAME: WINDOWS,
+    ESP_NAME: EFI,
+    NVRAM_NAME: NVRAM,
+    MACOS_NAME: APFS,
+}
 
 
 def names():
@@ -184,12 +203,23 @@ def validate(table):
     need(last.first <= last.last, 'Overlapping or out-of-order partitions')
     need(last.last <= table.last, 'Partition exceeds the disk')
     tail = table.parts[15:]
-    linux, macos = ['linux_rootfs', 'linux_data'], [ESP_NAME, NVRAM_NAME, MACOS_NAME]
-    kinds = {(): 'stock', tuple(linux): 'linux', tuple(macos): 'macos', (*linux, *macos): 'linux-macos'}
+    linux, windows, macos = ['linux_rootfs', 'linux_data'], [WINDOWS_NAME], [ESP_NAME, NVRAM_NAME, MACOS_NAME]
+    kinds = {
+        (): 'stock',
+        tuple(linux): 'linux',
+        tuple(windows): 'windows',
+        (*linux, *windows): 'linux-windows',
+        tuple(macos): 'macos',
+        (*linux, *macos): 'linux-macos',
+        (*windows, *macos): 'windows-macos',
+        (*linux, *windows, *macos): 'linux-windows-macos',
+    }
     kind = kinds.get(tuple(p.name for p in tail))
     need(kind, 'Unrecognized partition layout')
     for part in tail:
         need(part.kind == TYPES[part.name], f'Wrong type for {part.name}')
+    if 'windows' in kind:
+        need(table.part(WINDOWS_NAME).size >= CFG['windows_gib'] * GIB, 'Unexpected Windows size')
     if kind.endswith('macos'):
         need(table.part(ESP_NAME).size >= GIB, 'Unexpected ESP size')
         need(table.part(NVRAM_NAME).size == CFG['macos_nvram_mib'] * MIB, 'Unexpected NVRAM size')
@@ -197,7 +227,7 @@ def validate(table):
     return kind
 
 
-def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
+def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None, windows_gib=None):
     """DISK_BYTES: the system disk the macos partition stores (0 to size the partition only)."""
     validate(table)
     need(layout in LAYOUT_SYSTEMS, 'Unknown requested layout')
@@ -216,18 +246,36 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
         need(blocks > 0 and cursor + blocks - 1 <= table.last, f'No room for {name}')
         parts.append(Partition(len(parts) + 1, cursor, cursor + blocks - 1, name, TYPES[name], ''))
         cursor += blocks
-    if 'linux' in LAYOUT_SYSTEMS[layout]:
+    want_linux = 'linux' in LAYOUT_SYSTEMS[layout]
+    want_win = 'windows' in LAYOUT_SYSTEMS[layout]
+    if want_linux:
         root_blocks = CFG['linux_root_gib'] * GIB // SECTOR
         if linux_gib is not None:
             need(isinstance(linux_gib, int) and linux_gib > CFG['linux_root_gib'],
                  f'linux-gib must be more than the {CFG["linux_root_gib"]} GiB of linux_rootfs')
             linux_blocks = align(linux_gib * GIB // SECTOR)
+        elif want_win:
+            # Share remaining non-Android space across Linux, Windows, and macOS (keeping defaults aligned).
+            avail = table.last + 1 - cursor
+            linux_blocks = max(align(root_blocks + GIB // SECTOR), ((avail // 3) // ALIGN) * ALIGN)
         else:
             linux_blocks = ((table.last + 1 - cursor + ALIGN) // (2 * ALIGN)) * ALIGN
         add('linux_rootfs', root_blocks)
         add('linux_data', linux_blocks - root_blocks)
     else:
         need(linux_gib is None, '--linux-gib applies only to layouts with Linux')
+    if want_win:
+        win_min = CFG['windows_gib']
+        if windows_gib is not None:
+            need(isinstance(windows_gib, int) and windows_gib >= win_min,
+                 f'windows-gib must be at least {win_min} GiB')
+            win_blocks = align(windows_gib * GIB // SECTOR)
+        else:
+            avail = table.last + 1 - cursor
+            win_blocks = max(align(win_min * GIB // SECTOR), ((avail // 2) // ALIGN) * ALIGN)
+        add(WINDOWS_NAME, win_blocks)
+    else:
+        need(windows_gib is None, '--windows-gib applies only to layouts with Windows')
     add('macos_esp', GIB // SECTOR)
     add(NVRAM_NAME, nvram_bytes // SECTOR)
     add(MACOS_NAME, table.last + 1 - cursor)
@@ -294,7 +342,8 @@ def mkfs_esp(first, device):
             str(device)]
 
 
-def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_lba=None, android_gib=None, linux_gib=None):
+def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_lba=None,
+                android_gib=None, linux_gib=None, windows_gib=None):
     """The size of the macos partition an install layout gives MODEL with a disk of DISK_SECTORS, in bytes."""
     need(model in VARIANTS, f'Unknown model {model}; known: {", ".join(VARIANTS)}')
     sectors = CFG['disk_sectors'] if disk_sectors is None else disk_sectors
@@ -302,7 +351,7 @@ def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_l
     parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], '') for p in protected(model)]
     parts.append(Partition(15, parts[-1].last + 1, last, 'userdata', ANDROID, ''))
     table = Table(sectors, last, '', parts)
-    return plan(table, layout, 0, android_gib=android_gib, linux_gib=linux_gib).part(MACOS_NAME).size
+    return plan(table, layout, 0, android_gib=android_gib, linux_gib=linux_gib, windows_gib=windows_gib).part(MACOS_NAME).size
 
 
 def disk_capacity_mib(layout, **sizes):

@@ -20,7 +20,7 @@ DEFAULT_MULTI_TIMEOUT = 5
 # 15 s fits inside the 30 s Gunyah watchdog bark (drivers/watchdog/gunyah_wdt.c)
 # even after a 5 s main-menu feed.
 DEFAULT_FALLBACK_TIMEOUT = 15
-SYSTEM_ORDER = ("macos", "linux", "android")
+SYSTEM_ORDER = ("macos", "windows", "linux", "android")
 UTILITY_ACTIONS = (
     ("reset", "Restart", "reset"),
     ("shutdown", "Power off", "shutdown"),
@@ -31,8 +31,12 @@ LAYOUTS = {
     "android-macos": ("macos", "android"),
     "linux-macos": ("macos", "linux"),
     "android-linux-macos": ("macos", "linux", "android"),
+    "macos-windows": ("macos", "windows"),
+    "android-macos-windows": ("macos", "windows", "android"),
+    "android-linux-macos-windows": ("macos", "windows", "linux", "android"),
 }
 EXT4_DRIVER_PATH = "/EFI/UniXNU/Ext4Dxe.efi"
+WOA_CHAINLOAD_PATH = "/EFI/UniXNU/WoaChainload.efi"
 LINUX_BOOT_DIR = "/boot/erhai"
 # The USB debug channel (SECURITY.md): each argument defaults to 0 and a release BOOT.BIN carries none, so a device has the
 # channel only when its own menu's macOS entry adds them.
@@ -44,6 +48,13 @@ _DEBUG_KEYS = frozenset(token.split("=", 1)[0] for token in DEBUG_ARGS.split())
 class MacosEntry:
     title: str = "macOS"
     path: str = "/EFI/DARWIN/BOOT.BIN"
+    args: str | None = None
+
+
+@dataclass(frozen=True)
+class WindowsEntry:
+    title: str = "Windows"
+    path: str = WOA_CHAINLOAD_PATH
     args: str | None = None
 
 
@@ -114,6 +125,7 @@ def generate_unixnu_toml(
     board_config: Path | None = None,
     macos: MacosEntry | None = None,
     linux: LinuxEntry | None = None,
+    windows: WindowsEntry | None = None,
 ) -> str:
     """Render unixnu.toml for the given set of installed operating systems."""
     installed = _normalize_systems(systems)
@@ -138,6 +150,7 @@ def generate_unixnu_toml(
     ui_title = title if title is not None else _board_title(board_config)
     macos_spec = macos or MacosEntry()
     linux_spec = linux or LinuxEntry()
+    windows_spec = windows or WindowsEntry()
 
     lines = [
         "# SPDX-License-Identifier: BSD-2-Clause-Patent",
@@ -173,6 +186,13 @@ def generate_unixnu_toml(
             lines.append(f"path = {_toml_quote(_require_volume_path(macos_spec.path, 'macos.path'), 'macos.path')}")
             if macos_spec.args is not None:
                 lines.append(f"args = {_toml_quote(macos_spec.args, 'macos.args')}")
+        elif system == "windows":
+            lines.append('id = "windows"')
+            lines.append(f"title = {_toml_quote(windows_spec.title, 'windows.title')}")
+            lines.append('type = "efi"')
+            lines.append(f"path = {_toml_quote(_require_volume_path(windows_spec.path, 'windows.path'), 'windows.path')}")
+            if windows_spec.args is not None:
+                lines.append(f"args = {_toml_quote(windows_spec.args, 'windows.args')}")
         elif system == "linux":
             volume = linux_spec.volume or runpy.run_path(str(REPO / "tools/installer/layout.py"))["LINUX_ROOTFS_NAME"]
             lines.append('id = "linux"')
@@ -371,6 +391,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     gen.add_argument("--board-config", type=Path)
     gen.add_argument("--macos-path", default="/EFI/DARWIN/BOOT.BIN")
     gen.add_argument("--macos-args")
+    gen.add_argument("--windows-path", default=WOA_CHAINLOAD_PATH)
+    gen.add_argument("--windows-args")
     gen.add_argument("--linux-title", default="Ubuntu")
     gen.add_argument("--linux-path", default=f"{LINUX_BOOT_DIR}/vmlinuz")
     gen.add_argument("--linux-initrd", default=f"{LINUX_BOOT_DIR}/initrd.img")
@@ -400,6 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             title=args.title,
             board_config=args.board_config,
             macos=MacosEntry(path=args.macos_path, args=args.macos_args),
+            windows=WindowsEntry(path=args.windows_path, args=args.windows_args),
             linux=LinuxEntry(
                 title=args.linux_title,
                 path=args.linux_path,

@@ -39,12 +39,13 @@ enum stage0_id {
 	STAGE0_ID_MACOS    = 2u, /* boot macOS via UEFI */
 	STAGE0_ID_LINUX    = 3u, /* boot Linux via UEFI */
 	STAGE0_ID_MENU     = 4u, /* show the UEFI boot menu */
-	STAGE0_ID_FASTBOOT = 5u  /* enter ABL fastboot via UEFI */
+	STAGE0_ID_FASTBOOT = 5u, /* enter ABL fastboot via UEFI */
+	STAGE0_ID_WINDOWS  = 6u  /* chainload Windows on ARM UEFI via WoaChainload.efi */
 };
 
 static inline int stage0_id_is_request_target(unsigned id)
 {
-	return id >= STAGE0_ID_ANDROID && id <= STAGE0_ID_FASTBOOT;
+	return id >= STAGE0_ID_ANDROID && id <= STAGE0_ID_WINDOWS;
 }
 
 /* ---- Installed-OS bitmap (bit STAGE0_ID_*, u32 LE in ADT, u32 BE in FDT) ---- */
@@ -53,11 +54,14 @@ static inline int stage0_id_is_request_target(unsigned id)
 #define STAGE0_OS_ANDROID      STAGE0_OS_BIT(STAGE0_ID_ANDROID)
 #define STAGE0_OS_MACOS        STAGE0_OS_BIT(STAGE0_ID_MACOS)
 #define STAGE0_OS_LINUX        STAGE0_OS_BIT(STAGE0_ID_LINUX)
+#define STAGE0_OS_WINDOWS      STAGE0_OS_BIT(STAGE0_ID_WINDOWS)
 #define STAGE0_OS_ALL_MASK     (STAGE0_OS_ANDROID | STAGE0_OS_MACOS | STAGE0_OS_LINUX)
+#define STAGE0_OS_ALL_PLUS_WIN (STAGE0_OS_ALL_MASK | STAGE0_OS_WINDOWS)
 
 static inline int stage0_id_is_os(unsigned id)
 {
-	return id == STAGE0_ID_ANDROID || id == STAGE0_ID_MACOS || id == STAGE0_ID_LINUX;
+	return id == STAGE0_ID_ANDROID || id == STAGE0_ID_MACOS ||
+	       id == STAGE0_ID_LINUX || id == STAGE0_ID_WINDOWS;
 }
 
 static inline int stage0_os_installed(stage0_u32 mask, unsigned id)
@@ -410,7 +414,7 @@ static inline int stage0_record_valid(const struct stage0_record *r, stage0_u64 
 			return 0;
 	if ((r->flags & ~STAGE0_HF_ALL_MASK) != 0u)
 		return 0;
-	if (r->request_target > STAGE0_ID_FASTBOOT || r->target > STAGE0_ID_FASTBOOT)
+	if (r->request_target > STAGE0_ID_WINDOWS || r->target > STAGE0_ID_WINDOWS)
 		return 0;
 	if (r->boot_mode > STAGE0_MODE_INVALID)
 		return 0;

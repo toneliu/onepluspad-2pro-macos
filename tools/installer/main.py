@@ -533,7 +533,8 @@ class Installer:
         self.validate_next_boot()
         new = plan(self.table, self.args.layout, self.manifest['disk_bytes'],
                    android_gib=getattr(self.args, 'android_gib', None),
-                   linux_gib=getattr(self.args, 'linux_gib', None))
+                   linux_gib=getattr(self.args, 'linux_gib', None),
+                   windows_gib=getattr(self.args, 'windows_gib', None))
         if keep:
             new = keep_partitions(self.table, new)
         # The store holds the system disk for one partition size, the one BOOT.BIN's disk is sized for.
@@ -1153,7 +1154,8 @@ class Installer:
              'nothing was written')
         installed = self.installed_version()
         systems = LAYOUT_SYSTEMS[self.manifest['layout']]
-        need((self.existing == 'linux-macos') == ('linux' in systems), 'Linux presence differs from bundle layout')
+        need(('linux' in self.existing) == ('linux' in systems), 'Linux presence differs from bundle layout')
+        need(('windows' in self.existing) == ('windows' in systems), 'Windows presence differs from bundle layout')
         self.check_slot('android' in systems, keep=True)
         need(self.table.part(MACOS_NAME).size == self.manifest['store_bytes'], 'macos partition size differs from bundle')
         system = self.installed_system()
@@ -1500,6 +1502,8 @@ def cli(argv=None):
     p.add_argument('--layout', choices=LAYOUTS, default='macos')
     p.add_argument('--android-gib', type=int, help='install: Android userdata size in GiB (default: board minimum)')
     p.add_argument('--linux-gib', type=int, help='install: total Linux (rootfs + data) size in GiB (default: 50/50 split)')
+    p.add_argument('--windows-gib', type=int, help='install: Windows NTFS partition size in GiB (default: board minimum or split)')
+    p.add_argument('--woa-uefi', type=Path, help='install: optional user-supplied onepluspad-2pro-woa UEFI image to stage at EFI/Erhai/erhai-woa-uefi.img')
     p.add_argument('--keep-android-linux', action='store_true',
                    help='install: keep every partition before macOS (Android userdata, Linux) and its data; replace '
                         'only the macOS partitions and their contents. Executes with --execute')
@@ -1540,10 +1544,12 @@ def cli(argv=None):
     if args.next_boot and args.action == 'install' and args.next_boot not in LAYOUT_SYSTEMS[args.layout]:
         p.error(f'--next-boot {args.next_boot} is not in layout {args.layout} '
                 f'(available: {", ".join(LAYOUT_SYSTEMS[args.layout])})')
-    if (args.android_gib is not None or args.linux_gib is not None) and args.action != 'install':
-        p.error('--android-gib and --linux-gib apply to install')
+    if (args.android_gib is not None or args.linux_gib is not None or args.windows_gib is not None) and args.action != 'install':
+        p.error('--android-gib, --linux-gib and --windows-gib apply to install')
     if args.linux_gib is not None and 'linux' not in LAYOUT_SYSTEMS[args.layout]:
         p.error(f'--linux-gib requires a Linux layout (not {args.layout})')
+    if args.windows_gib is not None and 'windows' not in LAYOUT_SYSTEMS[args.layout]:
+        p.error(f'--windows-gib requires a Windows layout (not {args.layout})')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', args.serial):
         p.error('Invalid serial')
     os.umask(0o077)

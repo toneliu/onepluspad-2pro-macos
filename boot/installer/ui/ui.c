@@ -171,8 +171,8 @@ static const char *const STR[S_COUNT][2] = {
 struct name { const char *id, *zh, *en; };
 
 static const struct name SYSTEM_NAMES[] = {
-    { "android", "Android", "Android" }, { "linux", "Ubuntu", "Ubuntu" },
-    { "macos", "macOS", "macOS" }, { NULL, NULL, NULL },
+    { "android", "Android", "Android" }, { "windows", "Windows", "Windows" },
+    { "linux", "Ubuntu", "Ubuntu" }, { "macos", "macOS", "macOS" }, { NULL, NULL, NULL },
 };
 static const struct name DATA_NAMES[] = {
     { "android_data", "Android 的应用和数据", "Android apps and data" },
@@ -353,7 +353,7 @@ static cJSON *cur;
 static char cur_screen[32];
 static char sel_layout[64], sel_region[16];
 /* The systems of the selected layout, in the order of their partitions: what each gets, and the least it can. macOS is the last. */
-static struct { const char *id; int gb, least; } share[3];
+static struct { const char *id; int gb, least; } share[4];
 static int shares, resizable, resizing;
 /* The system whose number the keys enter, the number, and whether the next key starts it anew. */
 static int entered, entry, entry_whole;
@@ -610,6 +610,8 @@ static uint32_t part_color(const char *id)
         return C_MUTED;
     if (id && !strcmp(id, "linux"))
         return 0x545A66;
+    if (id && !strcmp(id, "windows"))
+        return 0x0078D4;
     return 0x3A3F4A;
 }
 
@@ -674,7 +676,7 @@ static void on_layout_go(lv_event_t *e)
 #define BAR_W (W - 2 * M)
 #define SNAP_GB 8
 
-static lv_obj_t *part_bar[3], *divider[2], *part_number[3], *part_range[3], *size_go;
+static lv_obj_t *part_bar[4], *divider[3], *part_number[4], *part_range[4], *size_go;
 static int dragged;
 
 static int total_gb(void)
@@ -845,14 +847,20 @@ static void build_layouts(const cJSON *m)
     lv_obj_set_pos(l, M, 200);
 
     int i = 0;
+    const cJSON *options = cJSON_GetObjectItemCaseSensitive(m, "options");
+    int opt_count = cJSON_GetArraySize(options);
+    int cols = (opt_count > 4) ? 3 : 2;
+    int gap_x = (cols == 3) ? 56 : 72;
+    int cw = (cols == 3) ? 960 : 1460;
+    int ch = (opt_count > 6) ? 340 : (cols == 3) ? 490 : 520;
+    int gap_y = (opt_count > 6) ? 36 : 56;
     const cJSON *opt;
-    cJSON_ArrayForEach(opt, cJSON_GetObjectItemCaseSensitive(m, "options")) {
+    cJSON_ArrayForEach(opt, options) {
         const char *id = jstr(opt, "id");
-        if (!id || i >= 4)
+        if (!id || i >= 9)
             continue;
         int sel = !strcmp(id, sel_layout);
-        int cw = 1460, ch = 520;
-        lv_obj_t *card = box(root, M + (i % 2) * (cw + 72), 400 + (i / 2) * (ch + 56), cw, ch,
+        lv_obj_t *card = box(root, M + (i % cols) * (cw + gap_x), 400 + (i / cols) * (ch + gap_y), cw, ch,
                              sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 5 : 2, 32);
         lv_obj_set_clickable(card, true);
         lv_obj_add_event_cb(card, on_layout, LV_EVENT_CLICKED, (void *)id);
@@ -1260,14 +1268,24 @@ static void on_hold(lv_event_t *e)
     }
 }
 
-/* The Linux partitions this installation creates and leaves for the Linux project's own installer. */
-static int reserves_linux(const cJSON *m)
+/* The Linux or Windows partitions this installation creates empty for their own installers. */
+static int reserves_system(const cJSON *m, const char *name)
 {
     const cJSON *it;
     cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(m, "reserved"))
-        if (cJSON_IsString(it) && !strcmp(it->valuestring, "linux"))
+        if (cJSON_IsString(it) && !strcmp(it->valuestring, name))
             return 1;
     return 0;
+}
+
+static int reserves_linux(const cJSON *m)
+{
+    return reserves_system(m, "linux");
+}
+
+static int reserves_windows(const cJSON *m)
+{
+    return reserves_system(m, "windows");
 }
 
 static void list_items(lv_obj_t *p, const cJSON *arr, uint32_t color)
@@ -1329,6 +1347,10 @@ static void build_confirm(const cJSON *m)
         text(card, a, F44, C_MUTED, 1708);
     if (reserves_linux(m))
         text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
+    if (reserves_windows(m))
+        text(card, lang ? "Windows partition is left empty for onepluspad-2pro-woa (INSTALL_WIN11.cmd)."
+                        : "已预留空 Windows 分区，后续使用 onepluspad-2pro-woa 的 INSTALL_WIN11.cmd 安装。",
+             F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));
     text(card, a, F44, C_MUTED, 0);
     box(card, 0, 0, 1, 60, -1, -1, 0, 0);
@@ -1504,6 +1526,12 @@ static void build_done(const cJSON *m)
     if (reserves_linux(m)) {
         lv_obj_t *l = text(col, T(S_LINUX_LATER), F44, C_MUTED, 2400);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    if (reserves_windows(m)) {
+        lv_obj_t *lw = text(col, lang ? "Windows partition reserved for onepluspad-2pro-woa INSTALL_WIN11.cmd."
+                                      : "已预留 Windows 分区，供 onepluspad-2pro-woa INSTALL_WIN11.cmd 安装。",
+                            F44, C_MUTED, 2400);
+        lv_obj_set_style_text_align(lw, LV_TEXT_ALIGN_CENTER, 0);
     }
     const char *note = jstr(m, "note");
     int slot_b = note && !strcmp(note, "slot-b");

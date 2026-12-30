@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+name: Build erhai WoaChainload & Windows multi-boot checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/erhai-windows-multiboot
+
+permissions:
+  contents: read
+
+jobs:
+  woa-chainload-and-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm gcc python3 mtools
+
+      - name: Run host C test (WoaImageParse + Sha256 + Gunzip)
+        run: |
+          gcc -Wall -Wextra -Werror \
+            firmware/woa-chainload/tests/test_woa_image_parse.c \
+            -o /tmp/test_woa_image_parse
+          /tmp/test_woa_image_parse
+
+      - name: Run Windows multi-boot, menu, and layout Python unit tests
+        run: |
+          python3 -m unittest discover -s tests/installer -p test_windows_layout.py -v
+          python3 -m unittest discover -s tests/installer -p test_install.py -k test_recorded_geometry_all_four_layouts -k test_update_layout_before_writes -v
+          python3 -m py_compile \
+            boot/menu/config.py \
+            tools/installer/layout.py \
+            tools/installer/setup_server.py \
+            tools/installer/tablet.py \
+            tools/installer/main.py \
+            firmware/woa-chainload/build.py
+
+      - name: Build freestanding AArch64 PE32+ WoaChainload.efi
+        run: |
+          mkdir -p out
+          python3 firmware/woa-chainload/build.py \
+            -o out/WoaChainload.efi \
+            --manifest out/woa-chainload-manifest.json
+          ls -lh out/WoaChainload.efi out/woa-chainload-manifest.json
+
+      - name: Upload WoaChainload.efi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: erhai-woa-chainload
+          path: |
+            out/WoaChainload.efi
+            out/woa-chainload-manifest.json
+          if-no-files-found: error

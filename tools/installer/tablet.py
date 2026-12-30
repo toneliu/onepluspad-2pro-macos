@@ -182,7 +182,8 @@ class TabletInstaller(main.Installer):
             serial=serial, fastboot='local', bundle=None, installer_image=None, port=None,
             layout=layout, action=mode, work=work, erase_android=True, execute=True, android_backup=None, backup=None,
             next_boot=None, reinstall_system=False, keep_android_linux=mode == 'reinstall-macos',
-            android_gib=(sizes or {}).get('android'), linux_gib=(sizes or {}).get('linux'))
+            android_gib=(sizes or {}).get('android'), linux_gib=(sizes or {}).get('linux'),
+            windows_gib=(sizes or {}).get('windows'), woa_uefi=None)
         try:
             super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
             self.work.mkdir(parents=True, exist_ok=True)
@@ -380,7 +381,8 @@ class TabletInstaller(main.Installer):
             esp = self.read_esp()
             state = esp.get('state') or {}
             android = 'android' in (LAYOUT_SYSTEMS.get(state.get('layout')) or esp.get('systems', ()))
-        return ('android-' if android else '') + ('linux-' if self.existing == 'linux-macos' else '') + 'macos'
+        return (('android-' if android else '') + ('linux-' if 'linux' in self.existing else '') +
+                'macos' + ('-windows' if 'windows' in self.existing else ''))
 
     def modes(self, esp=None):
         esp = self.read_esp() if esp is None else esp
@@ -608,7 +610,8 @@ class TabletInstaller(main.Installer):
             return None
         made = shares(table, state['layout'])
         if any(gib not in (None, made.get(system)) for system, gib in
-               (('android', self.args.android_gib), ('linux', self.args.linux_gib))):
+               (('android', self.args.android_gib), ('linux', self.args.linux_gib),
+                ('windows', getattr(self.args, 'windows_gib', None)))):
             return None
         self.args.layout = state['layout']
         return state
@@ -649,7 +652,8 @@ class TabletInstaller(main.Installer):
         else:
             self.check_slot('android' in LAYOUT_SYSTEMS[self.args.layout], keep)
             new = self.table if keep else plan(self.table, self.args.layout, 0, android_gib=self.args.android_gib,
-                                               linux_gib=self.args.linux_gib)
+                                               linux_gib=self.args.linux_gib,
+                                               windows_gib=getattr(self.args, 'windows_gib', None))
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
             cmd = commands(self.table, new)
             if keep:
@@ -750,6 +754,14 @@ class TabletInstaller(main.Installer):
                     self.put(root, rel, local)
             for role in ('stage0', 'uefi_esp'):
                 self.put(root, f'{DIR}/{role}', self.file(role))
+            # Stage optional WoaChainload.efi and user-supplied WoA UEFI image when Windows is in the layout.
+            if self.args.layout and 'windows' in LAYOUT_SYSTEMS.get(self.args.layout, ()):
+                chainload = Path(__file__).resolve().parents[2] / 'firmware/woa-chainload/build/WoaChainload.efi'
+                if chainload.is_file():
+                    self.put(root, 'EFI/UniXNU/WoaChainload.efi', chainload)
+                woa_uefi = getattr(self.args, 'woa_uefi', None)
+                if woa_uefi and Path(woa_uefi).is_file():
+                    self.put(root, 'EFI/Erhai/erhai-woa-uefi.img', Path(woa_uefi))
             self.write_menu(root, self.kept_menu())
 
     def boot_inputs(self):

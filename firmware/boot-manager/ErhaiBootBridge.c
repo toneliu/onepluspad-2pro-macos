@@ -428,8 +428,9 @@ VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
     mInstalledOs = ProbeInstalledOs(Config, mHaveAndroid, &mHasMacosPrev);
     {
         CHAR8 Line[96];
-        AsciiSPrint(Line, sizeof(Line), "Menu installed%a%a%a%a (0x%x)\n",
+        AsciiSPrint(Line, sizeof(Line), "Menu installed%a%a%a%a%a (0x%x)\n",
                     stage0_os_installed(mInstalledOs, STAGE0_ID_MACOS)   ? " macos"   : "",
+                    stage0_os_installed(mInstalledOs, STAGE0_ID_WINDOWS) ? " windows" : "",
                     stage0_os_installed(mInstalledOs, STAGE0_ID_LINUX)   ? " linux"   : "",
                     stage0_os_installed(mInstalledOs, STAGE0_ID_ANDROID) ? " android" : "",
                     mInstalledOs == 0U                                   ? " none"    : "",

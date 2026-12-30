@@ -236,8 +236,11 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     if (Inflated) BS->FreePool(Inflated);
     BS->FreePool(RawBuf);
 
-    /* Ensure trampoline instructions are coherent before branching to them */
-    __builtin___clear_cache((char *)(UINTN)TrampAddr, (char *)(UINTN)(TrampAddr + TrampSize));
+    /* Ensure trampoline instructions are coherent before branching to them (no compiler-rt needed) */
+    for (UINTN addr = (UINTN)TrampAddr & ~63ULL; addr < (UINTN)(TrampAddr + TrampSize); addr += 64ULL) {
+        __asm__ volatile("dc cvau, %0" :: "r"(addr) : "memory");
+    }
+    __asm__ volatile("dsb sy\n\tic iallu\n\tdsb sy\n\tisb" ::: "memory");
 
     PrintStr(SystemTable, u"[WoaChainload] Exiting BootServices and jumping to WoA UEFI @ 0xA7100000...\r\n");
     BS->SetWatchdogTimer(0, 0, 0, NULL);

@@ -437,11 +437,15 @@ def native(work):
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
         version=release, macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
         assets=f'{options["release_base"]}/v{release}')) + '\n')
-    if options.get('woa_chainload'):
+    if options.get('woa_chainload') or options.get('woa_unixnu_efi'):
         woa_dir = root / 'opt/erhai/woa'
         woa_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(work / 'woa/WoaChainload.efi', woa_dir / 'WoaChainload.efi')
-        (woa_dir / 'WoaChainload.efi').chmod(0o644)
+        if options.get('woa_chainload'):
+            shutil.copyfile(work / 'woa/WoaChainload.efi', woa_dir / 'WoaChainload.efi')
+            (woa_dir / 'WoaChainload.efi').chmod(0o644)
+        if options.get('woa_unixnu_efi'):
+            shutil.copyfile(work / 'woa/UniXNU.efi', woa_dir / 'UniXNU.efi')
+            (woa_dir / 'UniXNU.efi').chmod(0o644)
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
     board = BOARD['TOML']
@@ -515,7 +519,8 @@ def source_files():
     return sorted(set(files))
 
 
-def installer_version(session_seconds, prebuilt_sums=None, release_base=None, woa_chainload=None, installer_url=None):
+def installer_version(session_seconds, prebuilt_sums=None, release_base=None, woa_chainload=None, installer_url=None,
+                      woa_unixnu_efi=None):
     """Content key covering every pin, board field and file that shapes installer.img. The commit the image records is
     left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
@@ -536,6 +541,7 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None, wo
         'apfsprogs': tools['apfsprogs'],
         'release_base': release_base,
         'woa_chainload': hashlib.sha256(Path(woa_chainload).read_bytes()).hexdigest() if woa_chainload else None,
+        'woa_unixnu_efi': hashlib.sha256(Path(woa_unixnu_efi).read_bytes()).hexdigest() if woa_unixnu_efi else None,
         'installer_url': installer_url,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
@@ -556,6 +562,8 @@ def main():
                    '(URL/vVERSION/NAME) instead of the GitHub release, to try an unpublished version')
     p.add_argument('--woa-chainload', type=Path, metavar='PATH',
                    help='bundle WoaChainload.efi into /opt/erhai/woa/WoaChainload.efi for Windows multi-boot')
+    p.add_argument('--woa-unixnu-efi', type=Path, metavar='PATH',
+                   help='bundle custom UniXNU.efi (5-card picker + Windows icon) into /opt/erhai/woa/UniXNU.efi')
     p.add_argument('--installer-url', metavar='URL',
                    help='override /etc/erhai-installer.json url so fetch_env() downloads this installer.img build')
     args = p.parse_args()
@@ -563,11 +571,13 @@ def main():
         p.error('RAM installer needs a finite positive recovery deadline')
     if args.woa_chainload and not args.woa_chainload.is_file():
         p.error(f'--woa-chainload file not found: {args.woa_chainload}')
+    if args.woa_unixnu_efi and not args.woa_unixnu_efi.is_file():
+        p.error(f'--woa-unixnu-efi file not found: {args.woa_unixnu_efi}')
     work = args.output.resolve()
     work.mkdir(parents=True, exist_ok=True)
     inputs_dir = args.inputs.resolve()
     key = installer_version(args.session_seconds, args.prebuilt_sums, args.release_base,
-                            args.woa_chainload, args.installer_url)
+                            args.woa_chainload, args.installer_url, args.woa_unixnu_efi)
     stamp = work / '.installer-version'
     sealed = work / 'installer.img'
     esp_items = [f'esp/{n}' for n in ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')]
@@ -619,6 +629,9 @@ def main():
         if args.woa_chainload:
             (stage / 'woa').mkdir(exist_ok=True)
             shutil.copyfile(args.woa_chainload, stage / 'woa/WoaChainload.efi')
+        if args.woa_unixnu_efi:
+            (stage / 'woa').mkdir(exist_ok=True)
+            shutil.copyfile(args.woa_unixnu_efi, stage / 'woa/UniXNU.efi')
         subprocess.run([REPO / 'boot/installer/ui/build', '--inputs', inputs_dir, work / 'ui'], check=True)
         (stage / 'ui').mkdir()
         for name in ('erhai-installer-ui', 'NotoSansCJKsc-Regular.otf', 'licenses'):
@@ -631,6 +644,7 @@ def main():
             release_base=args.release_base or
             runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'],
             woa_chainload=bool(args.woa_chainload),
+            woa_unixnu_efi=bool(args.woa_unixnu_efi),
             installer_url=args.installer_url)))
         image = build['container_image'](inputs_dir, stage)
         script = ('import runpy; from pathlib import Path; work = Path("/work"); '

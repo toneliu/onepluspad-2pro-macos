@@ -12,7 +12,7 @@ typedef unsigned int     pkr_u32;
 #endif
 
 #define PICKER_MAX_SLOTS  12U
-#define PICKER_MAX_OS     4U
+#define PICKER_MAX_OS     5U
 #define PICKER_MIN_W      1600U
 #define PICKER_MIN_H      900U
 #define PICKER_BAND_H     76U /* >= PICKER_FONT_HEIGHT (65) + 8 px vertical padding */

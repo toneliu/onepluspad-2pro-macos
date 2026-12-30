@@ -71,6 +71,7 @@ ASSEMBLY = REPO / 'tools/build-support/tablet.py'
 RELEASE = Path('/opt/erhai/release.json')
 DESKTOP = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
 WOA_CHAINLOAD_BUNDLED = Path('/opt/erhai/woa/WoaChainload.efi')
+WOA_UNIXNU_BUNDLED = Path('/opt/erhai/woa/UniXNU.efi')
 WOA_UEFI_ZIP_URL = (
     'https://github.com/zlj857857-alt/onepluspad-2pro-woa/releases/download/'
     'v3-drivers-20261226/erhai-uefi-20261223-rootdse-universal.zip'
@@ -803,6 +804,9 @@ class TabletInstaller(main.Installer):
         else:
             print('WARNING WoaChainload.efi not found in installer image; Windows chainload entry unavailable',
                   flush=True)
+
+        if WOA_UNIXNU_BUNDLED.is_file():
+            self.put(root, 'EFI/UniXNU/UniXNU.efi', WOA_UNIXNU_BUNDLED)
 
         woa_uefi = getattr(self.args, 'woa_uefi', None)
         if woa_uefi and Path(woa_uefi).is_file():

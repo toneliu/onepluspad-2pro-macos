@@ -172,6 +172,7 @@ STATIC CONST CHAR16 *SlotLabel (CONST UNIXNU_CONFIG *Cfg, UINTN Idx, UINTN *Icon
   }
   *IconOut = (E->Id == NULL) ? PickerIconGeneric :
              (AsciiStriCmp (E->Id, "macos") == 0) ? PickerIconMacos :
+             (AsciiStriCmp (E->Id, "windows") == 0) ? PickerIconWindows :
              (AsciiStriCmp (E->Id, "linux") == 0) ? PickerIconLinux :
              (AsciiStriCmp (E->Id, "android") == 0) ? PickerIconAndroid : PickerIconGeneric;
   return (E->Title != NULL) ? E->Title : L"OS";

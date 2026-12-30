@@ -758,12 +758,12 @@ static void test_picker_layout_touch_and_assets(void)
         }
     }
 
-    /* 2. Rejection / fallback cases (portrait, small screen, 0 OS, >4 OS, overflow). */
+    /* 2. Rejection / fallback cases (portrait, small screen, 0 OS, >5 OS, overflow). */
     struct picker_layout bad;
     assert(picker_compute_layout(1080U, 2400U, 4U, 0x0EU, &bad) == 0);
     assert(picker_compute_layout(1280U, 720U, 4U, 0x0EU, &bad) == 0);
     assert(picker_compute_layout(3392U, 2400U, 3U, 0x07U, &bad) == 0); /* 0 OS */
-    assert(picker_compute_layout(3392U, 2400U, 5U, 0x00U, &bad) == 0); /* 5 OS > 4 */
+    assert(picker_compute_layout(3392U, 2400U, 6U, 0x00U, &bad) == 0); /* 6 OS > 5 */
     assert(picker_compute_layout(3392U, 2400U, PICKER_MAX_SLOTS, 0U, &bad) == 0);
     assert(picker_compute_layout(3392U, 2400U, UINT32_MAX, 0U, &bad) == 0);
 
@@ -791,7 +791,7 @@ static void test_picker_layout_touch_and_assets(void)
     assert(picker_confirm_zone(0U, 2U, 1) == PICKER_CFM_CANCEL);
 
     /* 4. Generated PickerAssets.h integrity: sorted glyphs, RLE counts, full glyph & BootHandoff coverage. */
-    for (unsigned i = 0U; i < 4U; ++i) {
+    for (unsigned i = 0U; i < 5U; ++i) {
         size_t off = gPickerOsIconOff[i];
         assert(off < sizeof(gPickerIconRle));
         assert(decode_rle_count(&gPickerIconRle[off], sizeof(gPickerIconRle) - off,

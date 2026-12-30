@@ -112,17 +112,21 @@ class TestWindowsMultiBoot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
                 tablet.extract_woa_uefi_zip(zip_path, '0' * 64, tmp_dir / 'bad.img')
 
-            # stage_woa_files stages bundled WoaChainload.efi and local woa_uefi + .sha256 sidecar
+            # stage_woa_files stages bundled WoaChainload.efi, custom UniXNU.efi, and local woa_uefi + .sha256 sidecar
             fake_efi = tmp_dir / 'WoaChainload.efi'
             fake_efi.write_bytes(b'MZ-FAKE-EFI')
+            fake_unixnu = tmp_dir / 'UniXNU.efi'
+            fake_unixnu.write_bytes(b'MZ-FAKE-UNIXNU')
             esp_root = tmp_dir / 'esp'
             esp_root.mkdir()
             inst = object.__new__(tablet.TabletInstaller)
             inst.args = argparse.Namespace(layout='android-macos-windows', woa_uefi=str(dest))
             inst.work = tmp_dir / 'work'
-            with mock.patch.object(tablet, 'WOA_CHAINLOAD_BUNDLED', fake_efi):
+            with mock.patch.object(tablet, 'WOA_CHAINLOAD_BUNDLED', fake_efi), \
+                 mock.patch.object(tablet, 'WOA_UNIXNU_BUNDLED', fake_unixnu):
                 inst.stage_woa_files(esp_root)
             self.assertEqual((esp_root / 'EFI/UniXNU/WoaChainload.efi').read_bytes(), b'MZ-FAKE-EFI')
+            self.assertEqual((esp_root / 'EFI/UniXNU/UniXNU.efi').read_bytes(), b'MZ-FAKE-UNIXNU')
             self.assertEqual((esp_root / 'EFI/Erhai/erhai-woa-uefi.img').read_bytes(), payload)
             self.assertEqual(
                 (esp_root / 'EFI/Erhai/erhai-woa-uefi.sha256').read_text(),
@@ -136,10 +140,13 @@ class TestWindowsMultiBoot(unittest.TestCase):
             efi = Path(tmp) / 'WoaChainload.efi'
             efi.write_bytes(b'MZ-ONE')
             with_efi = mod['installer_version'](900, woa_chainload=efi)
+            unixnu = Path(tmp) / 'UniXNU.efi'
+            unixnu.write_bytes(b'MZ-UNIXNU')
+            with_unixnu = mod['installer_version'](900, woa_unixnu_efi=unixnu)
             with_url = mod['installer_version'](900, installer_url='https://example.invalid/installer.img')
-            with_both = mod['installer_version'](900, woa_chainload=efi,
-                                                 installer_url='https://example.invalid/installer.img')
-            self.assertEqual(len({base, with_efi, with_url, with_both}), 4)
+            with_all = mod['installer_version'](900, woa_chainload=efi, woa_unixnu_efi=unixnu,
+                                                installer_url='https://example.invalid/installer.img')
+            self.assertEqual(len({base, with_efi, with_unixnu, with_url, with_all}), 5)
 
 
 if __name__ == '__main__':

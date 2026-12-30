@@ -67,8 +67,47 @@ jobs:
             out/woa-chainload-manifest.json
           if-no-files-found: error
 
-  build-installer-img:
+  build-unixnu-efi:
     needs: woa-chainload-and-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ERHAI_PULL_IMAGE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 git curl xz-utils zstd
+
+      - name: Cache firmware build inputs
+        uses: actions/cache@v4
+        with:
+          path: build/fw-inputs
+          key: erhai-fw-inputs-${{ hashFiles('pins/firmware.lock.toml', 'pins/kernel-build.lock.toml') }}
+
+      - name: Build custom UniXNU.efi (5-card picker + Windows icon)
+        run: |
+          mkdir -p build/fw-inputs build/fw-out
+          python3 tools/build firmware \
+            --inputs build/fw-inputs \
+            --output build/fw-out \
+            --esp
+          ls -lh build/fw-out/UniXNU.efi
+          sha256sum build/fw-out/UniXNU.efi
+
+      - name: Upload erhai-win-unixnu-efi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: erhai-win-unixnu-efi
+          path: build/fw-out/UniXNU.efi
+          if-no-files-found: error
+
+  build-installer-img:
+    needs: [woa-chainload-and-tests, build-unixnu-efi]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -87,6 +126,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: erhai-woa-chainload
+          path: build/woa
+
+      - name: Download custom UniXNU.efi artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: erhai-win-unixnu-efi
           path: build/woa
 
       - name: Fetch upstream v1.1.0 PREBUILT-SHA256SUMS
@@ -111,6 +156,7 @@ jobs:
             --output build/installer-out \
             --prebuilt-sums build/PREBUILT-SHA256SUMS \
             --woa-chainload build/woa/WoaChainload.efi \
+            --woa-unixnu-efi build/woa/UniXNU.efi \
             --installer-url "https://github.com/toneliu/onepluspad-2pro-macos/releases/download/v1.1.0-win/installer.img"
 
       - name: Verify installer.img contents
@@ -118,6 +164,7 @@ jobs:
           ls -lh build/installer-out/installer.img build/installer-out/build.json build/installer-out/initramfs.list
           sha256sum build/installer-out/installer.img
           grep -q "opt/erhai/woa/WoaChainload.efi" build/installer-out/initramfs.list
+          grep -q "opt/erhai/woa/UniXNU.efi" build/installer-out/initramfs.list
           grep -q "opt/erhai/ui/erhai-installer-ui" build/installer-out/initramfs.list
           cat build/installer-out/build.json
 

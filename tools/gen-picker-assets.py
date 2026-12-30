@@ -189,6 +189,23 @@ def draw_os_generic() -> Image.Image:
     return _finish(img, OS_ICON_SIZE)
 
 
+def draw_os_windows() -> Image.Image:
+    """Original geometric 4-pane rounded window grid mark."""
+    img, d, s = _canvas(OS_ICON_SIZE)
+    u = s / 100.0
+    gap = 6 * u
+    pane = 32 * u
+    r = 4 * u
+    x0 = (s - (2 * pane + gap)) / 2.0
+    y0 = (s - (2 * pane + gap)) / 2.0
+    for row in range(2):
+        for col in range(2):
+            px = x0 + col * (pane + gap)
+            py = y0 + row * (pane + gap)
+            d.rounded_rectangle([px, py, px + pane, py + pane], radius=r, fill=255)
+    return _finish(img, OS_ICON_SIZE)
+
+
 def draw_util_reset() -> Image.Image:
     img, d, s = _canvas(UTIL_ICON_SIZE)
     u = s / 100.0
@@ -264,7 +281,7 @@ def generate_header(font_path: Path) -> str:
     font_sha = hashlib.sha256(font_path.read_bytes()).hexdigest()
     corner = render_corner_mask()
 
-    os_imgs = [draw_os_macos(), draw_os_linux(), draw_os_android(), draw_os_generic()]
+    os_imgs = [draw_os_macos(), draw_os_linux(), draw_os_android(), draw_os_generic(), draw_os_windows()]
     util_imgs = [draw_util_reset(), draw_util_shutdown(), draw_util_fastboot(), draw_util_lang()]
 
     icon_blob = bytearray()
@@ -305,7 +322,8 @@ def generate_header(font_path: Path) -> str:
         "  PickerIconMacos = 0,",
         "  PickerIconLinux = 1,",
         "  PickerIconAndroid = 2,",
-        "  PickerIconGeneric = 3",
+        "  PickerIconGeneric = 3,",
+        "  PickerIconWindows = 4",
         "} PICKER_OS_ICON;",
         "",
         "typedef enum {",
@@ -364,7 +382,7 @@ def generate_header(font_path: Path) -> str:
     out.extend([
         "};",
         "",
-        "STATIC CONST UINT32 gPickerOsIconOff[4] = { " + ", ".join(str(x) for x in os_offs) + " };",
+        f"STATIC CONST UINT32 gPickerOsIconOff[{len(os_offs)}] = {{ " + ", ".join(str(x) for x in os_offs) + " };",
         "STATIC CONST UINT32 gPickerUtilIconOff[4] = { " + ", ".join(str(x) for x in util_offs) + " };",
         f"STATIC CONST UINT8 gPickerIconRle[{len(icon_blob)}] = {{",
     ])

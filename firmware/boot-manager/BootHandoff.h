@@ -234,6 +234,8 @@ static inline const char *boot_target_id(stage0_u32 target)
         return "linux";
     case STAGE0_ID_ANDROID:
         return "android";
+    case STAGE0_ID_WINDOWS:
+        return "windows";
     default:
         return (const char *)0;
     }
@@ -363,6 +365,7 @@ struct boot_os_probe {
     int has_linux_initrd;  /* linux entry Initrd (initrd.img) readable */
     int has_linux_dtb;     /* linux entry Dtb (dtb) readable */
     int has_linux_cmdline; /* linux entry ArgsFile (cmdline) readable */
+    int has_windows_efi;   /* windows chainloader EFI binary readable */
 };
 
 static inline stage0_u32 boot_compute_installed_os(const struct boot_os_probe *p)
@@ -381,6 +384,9 @@ static inline stage0_u32 boot_compute_installed_os(const struct boot_os_probe *p
         p->has_linux_dtb && p->has_linux_cmdline) {
         mask |= STAGE0_OS_LINUX;
     }
+    if (p->has_windows_efi) {
+        mask |= STAGE0_OS_WINDOWS;
+    }
     return mask;
 }
 
@@ -394,6 +400,9 @@ static inline unsigned boot_entry_os_id(const char *entry_id)
     }
     if (bh_str_eq(entry_id, "android")) {
         return STAGE0_ID_ANDROID;
+    }
+    if (bh_str_eq(entry_id, "windows")) {
+        return STAGE0_ID_WINDOWS;
     }
     return STAGE0_ID_NONE;
 }

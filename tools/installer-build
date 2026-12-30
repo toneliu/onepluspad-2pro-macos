@@ -437,6 +437,11 @@ def native(work):
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
         version=release, macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
         assets=f'{options["release_base"]}/v{release}')) + '\n')
+    if options.get('woa_chainload'):
+        woa_dir = root / 'opt/erhai/woa'
+        woa_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(work / 'woa/WoaChainload.efi', woa_dir / 'WoaChainload.efi')
+        (woa_dir / 'WoaChainload.efi').chmod(0o644)
     if (work / 'prebuilt.sha256').is_file():
         shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
     board = BOARD['TOML']
@@ -459,8 +464,9 @@ def native(work):
     # Deterministic gzip: ABL inflates a gzip kernel, and the 66 MB Image would leave no room in boot_a.
     kernel_gz = gzip.compress(kernel, 9, mtime=0)
     version = (REPO / 'VERSION').read_text().strip()
+    installer_url = options.get('installer_url') or f'{options["release_base"]}/v{version}/installer.img'
     (root / 'etc/erhai-installer.json').write_text(json.dumps(dict(
-        version=version, url=f'{options["release_base"]}/v{version}/installer.img',
+        version=version, url=installer_url,
         kernel_sha256=hashlib.sha256(kernel).hexdigest(), dtb_sha256=hashlib.sha256(dtb).hexdigest(),
         kernel_release=(work / 'modules/release').read_text().strip()), indent=2) + '\n')
     runnable(root)
@@ -509,7 +515,7 @@ def source_files():
     return sorted(set(files))
 
 
-def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
+def installer_version(session_seconds, prebuilt_sums=None, release_base=None, woa_chainload=None, installer_url=None):
     """Content key covering every pin, board field and file that shapes installer.img. The commit the image records is
     left out: the files it is built from are hashed, so a documentation-only commit keeps a release's installer."""
     pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
@@ -529,6 +535,8 @@ def installer_version(session_seconds, prebuilt_sums=None, release_base=None):
         'prebuilt': hashlib.sha256(Path(prebuilt_sums).read_bytes()).hexdigest() if prebuilt_sums else None,
         'apfsprogs': tools['apfsprogs'],
         'release_base': release_base,
+        'woa_chainload': hashlib.sha256(Path(woa_chainload).read_bytes()).hexdigest() if woa_chainload else None,
+        'installer_url': installer_url,
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [REPO / 'tools/installer-build', REPO / 'boot/installer', *source_files()]
@@ -546,13 +554,20 @@ def main():
     p.add_argument('--prebuilt-sums', type=Path, help="this release's PREBUILT-SHA256SUMS, for /opt/erhai/prebuilt.sha256")
     p.add_argument('--release-base', metavar='URL', help='where the environment fetches this version\'s release assets '
                    '(URL/vVERSION/NAME) instead of the GitHub release, to try an unpublished version')
+    p.add_argument('--woa-chainload', type=Path, metavar='PATH',
+                   help='bundle WoaChainload.efi into /opt/erhai/woa/WoaChainload.efi for Windows multi-boot')
+    p.add_argument('--installer-url', metavar='URL',
+                   help='override /etc/erhai-installer.json url so fetch_env() downloads this installer.img build')
     args = p.parse_args()
     if args.session_seconds <= 0:
         p.error('RAM installer needs a finite positive recovery deadline')
+    if args.woa_chainload and not args.woa_chainload.is_file():
+        p.error(f'--woa-chainload file not found: {args.woa_chainload}')
     work = args.output.resolve()
     work.mkdir(parents=True, exist_ok=True)
     inputs_dir = args.inputs.resolve()
-    key = installer_version(args.session_seconds, args.prebuilt_sums, args.release_base)
+    key = installer_version(args.session_seconds, args.prebuilt_sums, args.release_base,
+                            args.woa_chainload, args.installer_url)
     stamp = work / '.installer-version'
     sealed = work / 'installer.img'
     esp_items = [f'esp/{n}' for n in ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')]
@@ -601,6 +616,9 @@ def main():
         (stage / 'linux-apfs-rw/version.h').write_text(f'#define GIT_COMMIT "{apfs_pin["commit"][:8]}"\n')
         if args.prebuilt_sums:
             shutil.copyfile(args.prebuilt_sums, stage / 'prebuilt.sha256')
+        if args.woa_chainload:
+            (stage / 'woa').mkdir(exist_ok=True)
+            shutil.copyfile(args.woa_chainload, stage / 'woa/WoaChainload.efi')
         subprocess.run([REPO / 'boot/installer/ui/build', '--inputs', inputs_dir, work / 'ui'], check=True)
         (stage / 'ui').mkdir()
         for name in ('erhai-installer-ui', 'NotoSansCJKsc-Regular.otf', 'licenses'):
@@ -611,7 +629,9 @@ def main():
             boot_bytes=build['board']()['boot']['stage0']['boot_bytes'], jobs=int(jobs), revision=revision(),
             sources=[path.relative_to(REPO).as_posix() for path in source_files()],
             release_base=args.release_base or
-            runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'])))
+            runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))['DEFAULT_RELEASE_BASE'],
+            woa_chainload=bool(args.woa_chainload),
+            installer_url=args.installer_url)))
         image = build['container_image'](inputs_dir, stage)
         script = ('import runpy; from pathlib import Path; work = Path("/work"); '
                   'build = runpy.run_path("/project/tools/installer-build"); '

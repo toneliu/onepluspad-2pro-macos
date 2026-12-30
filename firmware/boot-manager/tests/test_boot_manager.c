@@ -918,10 +918,41 @@ static void test_paused_macos_selects_installer(void)
     assert(boot_decide_after_failure(BOOT_INSTALLER_ENTRY, 2, 2, 0, 0) == BOOT_FAIL_MENU_FALLBACK);
 }
 
+static void test_windows_handoff_and_probe(void)
+{
+    assert(strcmp(boot_target_id(STAGE0_ID_WINDOWS), "windows") == 0);
+    assert(boot_entry_os_id("windows") == STAGE0_ID_WINDOWS);
+
+    struct boot_os_probe p;
+    memset(&p, 0, sizeof(p));
+    assert(boot_compute_installed_os(&p) == 0U);
+    p.has_windows_efi = 1;
+    assert(boot_compute_installed_os(&p) == STAGE0_OS_WINDOWS);
+    p.have_android = 1;
+    p.has_macos_bin = 1;
+    p.has_linux_part = p.has_linux_kernel = p.has_linux_initrd = p.has_linux_dtb = p.has_linux_cmdline = 1;
+    assert(boot_compute_installed_os(&p) == STAGE0_OS_ALL_PLUS_WIN);
+
+    const char *quad_ids[] = { "macos", "windows", "linux", "android", "reset", "shutdown", "fastboot" };
+    unsigned def = 1, keep[7];
+    unsigned n = boot_filter_installed_indices(quad_ids, 7, STAGE0_OS_MACOS | STAGE0_OS_WINDOWS, &def, keep);
+    assert(n == 5 && keep[0] == 0 && keep[1] == 1 && def == 1);
+    def = 1;
+    n = boot_filter_installed_indices(quad_ids, 7, STAGE0_OS_MACOS | STAGE0_OS_ANDROID, &def, keep);
+    assert(n == 5 && keep[0] == 0 && keep[1] == 3 && def == 0);
+
+    struct stage0_record h;
+    memset(&h, 0, sizeof(h));
+    h.target = STAGE0_ID_WINDOWS;
+    struct boot_menu_decision d = boot_apply_handoff_policy(quad_ids, 7, 0, 5, &h);
+    assert(d.default_index == 1 && d.menu_countdown_sec == 0 && d.notice == NULL);
+}
+
 int main(int argc, char **argv)
 {
     test_handoff_menu_policy();
     test_paused_macos_selects_installer();
+    test_windows_handoff_and_probe();
     test_incident_replay_and_failure_fallback();
     test_launcher_and_darwin_fallback_guard();
     test_macos_loop_reaches_threshold();

@@ -30,12 +30,20 @@ jobs:
             -o /tmp/test_woa_image_parse
           /tmp/test_woa_image_parse
 
+      - name: Run host C test (BootManager policy + Windows probe)
+        run: |
+          gcc -Wall -Wextra -Werror \
+            firmware/boot-manager/tests/test_boot_manager.c \
+            -o /tmp/test_boot_manager
+          /tmp/test_boot_manager
+
       - name: Run Windows multi-boot, menu, and layout Python unit tests
         run: |
           python3 -m unittest discover -s tests/installer -p test_windows_layout.py -v
           python3 -m unittest discover -s tests/installer -p test_install.py -k test_recorded_geometry_all_four_layouts -k test_update_layout_before_writes -v
           python3 -m py_compile \
             boot/menu/config.py \
+            tools/installer-build \
             tools/installer/layout.py \
             tools/installer/setup_server.py \
             tools/installer/tablet.py \
@@ -57,4 +65,69 @@ jobs:
           path: |
             out/WoaChainload.efi
             out/woa-chainload-manifest.json
+          if-no-files-found: error
+
+  build-installer-img:
+    needs: woa-chainload-and-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ERHAI_PULL_IMAGE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 patch mtools curl git xz-utils zstd
+
+      - name: Download WoaChainload.efi artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: erhai-woa-chainload
+          path: build/woa
+
+      - name: Fetch upstream v1.1.0 PREBUILT-SHA256SUMS
+        run: |
+          mkdir -p build/inputs build/installer-out
+          curl -fsSL \
+            "https://github.com/yzddmr6/onepluspad-2pro-macos/releases/download/v1.1.0/PREBUILT-SHA256SUMS" \
+            -o build/PREBUILT-SHA256SUMS
+          cat build/PREBUILT-SHA256SUMS
+
+      - name: Cache installer build inputs
+        uses: actions/cache@v4
+        with:
+          path: build/inputs
+          key: erhai-installer-inputs-${{ hashFiles('pins/installer.lock.toml', 'pins/installer-ui.lock.toml', 'pins/kernel-build.lock.toml', 'pins/image-tools.lock.toml') }}
+
+      - name: Check disk space and build Windows-enabled installer.img
+        run: |
+          df -h
+          python3 tools/installer-build \
+            --inputs build/inputs \
+            --output build/installer-out \
+            --prebuilt-sums build/PREBUILT-SHA256SUMS \
+            --woa-chainload build/woa/WoaChainload.efi \
+            --installer-url "https://github.com/toneliu/onepluspad-2pro-macos/releases/download/v1.1.0-win/installer.img"
+
+      - name: Verify installer.img contents
+        run: |
+          ls -lh build/installer-out/installer.img build/installer-out/build.json build/installer-out/initramfs.list
+          sha256sum build/installer-out/installer.img
+          grep -q "opt/erhai/woa/WoaChainload.efi" build/installer-out/initramfs.list
+          grep -q "opt/erhai/ui/erhai-installer-ui" build/installer-out/initramfs.list
+          cat build/installer-out/build.json
+
+      - name: Upload erhai-win-installer-img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: erhai-win-installer-img
+          path: |
+            build/installer-out/installer.img
+            build/installer-out/build.json
+            build/installer-out/initramfs.list
+            build/installer-out/esp/
           if-no-files-found: error

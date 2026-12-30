@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Unit tests for OPPO Pad 4 Pro (OPD2409) & OnePlus Pad 2 Pro (OPD2413) Windows multi-boot."""
+import argparse
+import hashlib
 from pathlib import Path
+import runpy
 import sys
+import tempfile
 import tomllib
 import unittest
+from unittest import mock
+import zipfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools/installer'))
@@ -11,6 +17,7 @@ sys.path.insert(0, str(REPO / 'boot/menu'))
 
 import config as menu_config  # noqa: E402
 import layout  # noqa: E402
+import tablet  # noqa: E402
 
 
 def _make_stock_table(model='opd2409'):
@@ -82,6 +89,57 @@ class TestWindowsMultiBoot(unittest.TestCase):
         bs = (REPO / 'tools/boot-switch/boot-switch.c').read_text(encoding='utf-8')
         self.assertIn('STAGE0_ID_WINDOWS', bs)
         self.assertIn('strcasecmp(s, "windows")', bs)
+
+    def test_extract_woa_uefi_zip_and_stage_woa_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            payload = b'FAKE-WOA-UEFI-IMAGE-BYTES'
+            zip_path = tmp_dir / 'woa.zip'
+            with zipfile.ZipFile(zip_path, 'w') as zf:
+                zf.writestr('README.txt', 'ignore me')
+                zf.writestr('erhai-uefi.fd', b'SMALLER-FD')
+                zf.writestr('erhai-uefi.img', payload)
+            zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+            dest = tmp_dir / 'out/erhai-woa-uefi.img'
+
+            # Correct digest extracts .img over .fd
+            got_sha, member = tablet.extract_woa_uefi_zip(zip_path, zip_sha, dest)
+            self.assertEqual(member, 'erhai-uefi.img')
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertEqual(got_sha, hashlib.sha256(payload).hexdigest())
+
+            # Mismatched digest is strictly rejected
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                tablet.extract_woa_uefi_zip(zip_path, '0' * 64, tmp_dir / 'bad.img')
+
+            # stage_woa_files stages bundled WoaChainload.efi and local woa_uefi + .sha256 sidecar
+            fake_efi = tmp_dir / 'WoaChainload.efi'
+            fake_efi.write_bytes(b'MZ-FAKE-EFI')
+            esp_root = tmp_dir / 'esp'
+            esp_root.mkdir()
+            inst = object.__new__(tablet.TabletInstaller)
+            inst.args = argparse.Namespace(layout='android-macos-windows', woa_uefi=str(dest))
+            inst.work = tmp_dir / 'work'
+            with mock.patch.object(tablet, 'WOA_CHAINLOAD_BUNDLED', fake_efi):
+                inst.stage_woa_files(esp_root)
+            self.assertEqual((esp_root / 'EFI/UniXNU/WoaChainload.efi').read_bytes(), b'MZ-FAKE-EFI')
+            self.assertEqual((esp_root / 'EFI/Erhai/erhai-woa-uefi.img').read_bytes(), payload)
+            self.assertEqual(
+                (esp_root / 'EFI/Erhai/erhai-woa-uefi.sha256').read_text(),
+                f'{got_sha}  erhai-woa-uefi.img\n',
+            )
+
+    def test_installer_build_version_key_includes_woa_and_url(self):
+        mod = runpy.run_path(str(REPO / 'tools/installer-build'))
+        base = mod['installer_version'](900)
+        with tempfile.TemporaryDirectory() as tmp:
+            efi = Path(tmp) / 'WoaChainload.efi'
+            efi.write_bytes(b'MZ-ONE')
+            with_efi = mod['installer_version'](900, woa_chainload=efi)
+            with_url = mod['installer_version'](900, installer_url='https://example.invalid/installer.img')
+            with_both = mod['installer_version'](900, woa_chainload=efi,
+                                                 installer_url='https://example.invalid/installer.img')
+            self.assertEqual(len({base, with_efi, with_url, with_both}), 4)
 
 
 if __name__ == '__main__':

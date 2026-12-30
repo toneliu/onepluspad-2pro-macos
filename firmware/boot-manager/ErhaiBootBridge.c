@@ -321,6 +321,11 @@ STATIC stage0_u32 ProbeInstalledOs(
         }
         if (AsciiStrCmp(Entry->Id, "macos") == 0 && Entry->Volume != NULL) {
             MacosVol = Entry->Volume;
+        } else if (AsciiStrCmp(Entry->Id, "windows") == 0) {
+            EFI_HANDLE WinVol = (Entry->Volume != NULL) ? Entry->Volume : Config->Volume;
+            if (WinVol != NULL && Entry->Path != NULL && UniXNUFileExists(WinVol, Entry->Path)) {
+                Probe.has_windows_efi = 1;
+            }
         } else if (AsciiStrCmp(Entry->Id, "linux") == 0 && Entry->Type == UniXNUEntryLinux) {
             Probe.has_linux_part = (Entry->Volume != NULL) ? 1 : 0;
             if (Entry->Volume != NULL) {

@@ -25,8 +25,10 @@ import runpy
 import shlex
 import shutil
 import tempfile
+import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
 import isc_volumes
 import main
@@ -68,6 +70,36 @@ REGIONS = {
 ASSEMBLY = REPO / 'tools/build-support/tablet.py'
 RELEASE = Path('/opt/erhai/release.json')
 DESKTOP = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
+WOA_CHAINLOAD_BUNDLED = Path('/opt/erhai/woa/WoaChainload.efi')
+WOA_UEFI_ZIP_URL = (
+    'https://github.com/zlj857857-alt/onepluspad-2pro-woa/releases/download/'
+    'v3-drivers-20261226/erhai-uefi-20261223-rootdse-universal.zip'
+)
+WOA_UEFI_ZIP_SHA256 = 'dad075cd5bc478486a519ab3d1019abc32da1882ab76df25f45622f44f5f9045'
+
+
+def extract_woa_uefi_zip(zip_path, expected_sha256, dest_img):
+    """Verify SHA-256 of the downloaded WoA UEFI zip and extract its .img/.fd payload to DEST_IMG."""
+    actual = main.digest(zip_path)
+    if expected_sha256 and actual != expected_sha256:
+        raise ValueError(f'WoA UEFI zip SHA-256 mismatch: got {actual}, expected {expected_sha256}')
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        candidates = [
+            info for info in zf.infolist()
+            if not info.is_dir() and Path(info.filename).suffix.lower() in ('.img', '.fd')
+        ]
+        if not candidates:
+            raise ValueError(f'WoA UEFI zip {zip_path} contains no .img or .fd image')
+        # Prefer .img over .fd when both exist, otherwise largest payload.
+        candidates.sort(key=lambda info: (Path(info.filename).suffix.lower() != '.img', -info.file_size))
+        chosen = candidates[0]
+        data = zf.read(chosen)
+    if not data:
+        raise ValueError(f'WoA UEFI payload {chosen.filename} inside {zip_path} is empty')
+    dest_img = Path(dest_img)
+    dest_img.parent.mkdir(parents=True, exist_ok=True)
+    dest_img.write_bytes(data)
+    return hashlib.sha256(data).hexdigest(), chosen.filename
 
 
 def recipe(region, user=DESKTOP['DEFAULT_USER'], password=DESKTOP['DEFAULT_PASSWORD']):
@@ -754,15 +786,52 @@ class TabletInstaller(main.Installer):
                     self.put(root, rel, local)
             for role in ('stage0', 'uefi_esp'):
                 self.put(root, f'{DIR}/{role}', self.file(role))
-            # Stage optional WoaChainload.efi and user-supplied WoA UEFI image when Windows is in the layout.
+            # Stage WoaChainload.efi and WoA UEFI image when Windows is in the layout.
             if self.args.layout and 'windows' in LAYOUT_SYSTEMS.get(self.args.layout, ()):
-                chainload = Path(__file__).resolve().parents[2] / 'firmware/woa-chainload/build/WoaChainload.efi'
-                if chainload.is_file():
-                    self.put(root, 'EFI/UniXNU/WoaChainload.efi', chainload)
-                woa_uefi = getattr(self.args, 'woa_uefi', None)
-                if woa_uefi and Path(woa_uefi).is_file():
-                    self.put(root, 'EFI/Erhai/erhai-woa-uefi.img', Path(woa_uefi))
+                self.stage_woa_files(root)
             self.write_menu(root, self.kept_menu())
+
+    def stage_woa_files(self, root):
+        """Stage WoaChainload.efi and the WoA UEFI image (+ .sha256 sidecar) onto the ESP."""
+        chainload_candidates = (
+            WOA_CHAINLOAD_BUNDLED,
+            Path(__file__).resolve().parents[2] / 'firmware/woa-chainload/build/WoaChainload.efi',
+        )
+        chainload = next((p for p in chainload_candidates if p.is_file()), None)
+        if chainload:
+            self.put(root, 'EFI/UniXNU/WoaChainload.efi', chainload)
+        else:
+            print('WARNING WoaChainload.efi not found in installer image; Windows chainload entry unavailable',
+                  flush=True)
+
+        woa_uefi = getattr(self.args, 'woa_uefi', None)
+        if woa_uefi and Path(woa_uefi).is_file():
+            src = Path(woa_uefi)
+            self.put(root, 'EFI/Erhai/erhai-woa-uefi.img', src)
+            digest = main.digest(src)
+            self.put_bytes(root, 'EFI/Erhai/erhai-woa-uefi.sha256', f'{digest}  erhai-woa-uefi.img\n'.encode())
+            return
+
+        woa_dir = self.work / 'woa'
+        woa_dir.mkdir(parents=True, exist_ok=True)
+        zip_path = woa_dir / 'erhai-uefi-woa.zip'
+        img_path = woa_dir / 'erhai-woa-uefi.img'
+        try:
+            req = urllib.request.Request(
+                WOA_UEFI_ZIP_URL,
+                headers={'User-Agent': 'onepluspad-2pro-macos-win-installer'},
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp, zip_path.open('wb') as dst:
+                shutil.copyfileobj(resp, dst, 1 << 20)
+            digest, member = extract_woa_uefi_zip(zip_path, WOA_UEFI_ZIP_SHA256, img_path)
+            self.put(root, 'EFI/Erhai/erhai-woa-uefi.img', img_path)
+            self.put_bytes(root, 'EFI/Erhai/erhai-woa-uefi.sha256', f'{digest}  erhai-woa-uefi.img\n'.encode())
+            print(f'Staged WoA UEFI ({member}, sha256={digest[:16]}...)', flush=True)
+        except (OSError, urllib.error.URLError, ValueError, zipfile.BadZipFile) as exc:
+            print(f'WARNING Failed to fetch/verify WoA UEFI ({exc}); continuing macOS install without '
+                  'EFI/Erhai/erhai-woa-uefi.img', flush=True)
+        finally:
+            zip_path.unlink(missing_ok=True)
 
     def boot_inputs(self):
         """Stage 0 and the board UEFI this installation put on the ESP, for a resumed boot step."""

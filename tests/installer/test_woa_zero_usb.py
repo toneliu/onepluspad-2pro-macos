@@ -147,6 +147,105 @@ class TestWoaZeroUsb(unittest.TestCase):
             rels = [f['rel'] for f in man['files']]
             self.assertEqual(rels, ['sources/install.esd'])
 
+    def test_discover_gpt_targets_and_lan_sha_verify(self):
+        import hashlib
+        import io
+        import json as _json
+
+        tbl = _stock_table(next(k for k in layout.VARIANTS if '2409' in k.lower()))
+        with_pe = layout.plan(tbl, 'android-linux-macos-windows', 0, winpe_gib=8)
+        with_pe.parts = [
+            layout.Partition(p.number, p.first, p.last, p.name, p.kind, f'{p.number:08d}-1111-2222-3333-444444444444', p.flags)
+            for p in with_pe.parts
+        ]
+
+        def render_sgdisk(table):
+            pr_lines = [
+                f'Disk /dev/sda: {table.sectors} sectors, 474.7 GiB',
+                'Sector size (logical/physical): 4096/4096 bytes',
+                f'Disk identifier (GUID): {table.guid}',
+                'First usable sector is 6, last usable sector is ' + str(table.last),
+                'Number  Start (sector)    End (sector)  Size       Code  Name',
+            ]
+            infos = {}
+            for p in table.parts:
+                pr_lines.append(f'  {p.number:2d}  {p.first:12d}  {p.last:12d}  1.0 GiB  0700  {p.name}')
+                infos[p.number] = (
+                    f'Partition GUID code: {p.kind} (Test)\n'
+                    f'Partition unique GUID: {p.guid}\n'
+                    f'Attribute flags: {p.flags}\n'
+                    f"Partition name: '{p.name}'\n"
+                )
+            return '\n'.join(pr_lines) + '\n', infos
+
+        pr_text, info_map = render_sgdisk(with_pe)
+
+        def fake_sgdisk(cmd, text=True):
+            if '--print' in cmd:
+                return pr_text
+            n = int(cmd[1].split('=', 1)[1])
+            return info_map[n]
+
+        got = woa_zero_usb.discover_gpt_targets('/dev/sda', runner=fake_sgdisk)
+        self.assertEqual(got['disk_guid'], DISK_GUID)
+        self.assertTrue(got['win_dev'].startswith('/dev/sda'))
+        self.assertTrue(got['esp_dev'].startswith('/dev/sda'))
+        self.assertIsNotNone(got['winpe_dev'])
+        self.assertIsNotNone(got['winpe_first_lba'])
+
+        # Fail closed when disk has no Windows partition
+        no_win = layout.plan(tbl, 'android-macos', 0)
+        no_win.parts = [
+            layout.Partition(p.number, p.first, p.last, p.name, p.kind, f'{p.number:08d}-1111-2222-3333-444444444444', p.flags)
+            for p in no_win.parts
+        ]
+        pr2, info2 = render_sgdisk(no_win)
+        with self.assertRaises(ValueError):
+            woa_zero_usb.discover_gpt_targets(
+                '/dev/sda',
+                runner=lambda cmd, text=True: pr2 if '--print' in cmd else info2[int(cmd[1].split('=', 1)[1])],
+            )
+
+        # LAN HTTP pull verifies SHA-256 and rejects mismatch cleanly
+        wim_bytes = b'MSWIM\x00\x00\x00FAKE_ESD'
+        drv_bytes = b';test-inf'
+        payloads = {
+            '/manifest.json': _json.dumps({'files': [
+                {'rel': 'sources/install.esd', 'sha256': hashlib.sha256(wim_bytes).hexdigest()},
+                {'rel': 'ErhaiPack/Erhai-WoA-Drivers-Standard/Drivers/a.inf', 'sha256': hashlib.sha256(drv_bytes).hexdigest()},
+            ]}).encode(),
+            '/sources/install.esd': wim_bytes,
+            '/ErhaiPack/Erhai-WoA-Drivers-Standard/Drivers/a.inf': drv_bytes,
+        }
+
+        def fake_urlopen(req, timeout=30):
+            url = req if isinstance(req, str) else req.full_url
+            path = '/' + url.split('://', 1)[1].split('/', 1)[1]
+            return io.BytesIO(payloads[path])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            esp = root / 'esp'
+            ran = []
+            res = woa_zero_usb.direct_apply(
+                source='http://192.168.1.10:18080',
+                win_dev='/dev/sda19', esp_mount=esp,
+                disk_guid=DISK_GUID, esp_part_guid=ESP_GUID, win_part_guid=WIN_GUID,
+                runner=lambda cmd, check=True: ran.append(cmd),
+                opener=fake_urlopen,
+            )
+            self.assertEqual(res['lan_wim_fetched'], 'sources/install.esd')
+            self.assertEqual(res['lan_driver_files_fetched'], 1)
+
+            # Corrupt driver payload must raise ValueError and leave no .partial file
+            payloads['/ErhaiPack/Erhai-WoA-Drivers-Standard/Drivers/a.inf'] = b'TAMPERED'
+            with self.assertRaises(ValueError):
+                woa_zero_usb.fetch_lan_entries(
+                    'http://192.168.1.10:18080', root / 'bad',
+                    prefix='ErhaiPack/Erhai-WoA-Drivers-Standard/', opener=fake_urlopen,
+                )
+            self.assertFalse((root / 'bad/ErhaiPack/Erhai-WoA-Drivers-Standard/Drivers/a.inf.partial').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

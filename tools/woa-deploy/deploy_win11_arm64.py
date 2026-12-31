@@ -602,9 +602,9 @@ def cmd_serve_lan(args: argparse.Namespace) -> int:
 
     base_url = f'http://{lan_ip}:{args.port}'
     print(f'Serving {root_dir} ({len(manifest["files"])} files) at {base_url}/', flush=True)
-    print('  [Scheme 1] stage-winpe :', f'python3 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py stage-winpe --source {base_url} --winpe-dev /dev/disk/by-partlabel/winpe', flush=True)
-    print('  [Scheme 2] direct-apply:', f'python3 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py direct-apply --wim {base_url}/sources/install.esd --win-dev /dev/disk/by-partlabel/windows --esp-mount /mnt/esp --disk-guid <DISK_GUID> --esp-part-guid <ESP_GUID> --win-part-guid <WIN_GUID>', flush=True)
-    print('  [Hybrid]   install-both:', f'python3 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py install-both --source {base_url} --wim {base_url}/sources/install.esd --win-dev /dev/disk/by-partlabel/windows --winpe-dev /dev/disk/by-partlabel/winpe --esp-mount /mnt/esp --disk-guid <DISK_GUID> --esp-part-guid <ESP_GUID> --win-part-guid <WIN_GUID> --winpe-part-guid <WINPE_GUID>', flush=True)
+    print('  [Scheme 1] stage-winpe :', f'erhai-woa-deploy stage-winpe --auto-gpt --source {base_url}', flush=True)
+    print('  [Scheme 2] direct-apply:', f'erhai-woa-deploy direct-apply --auto-gpt --source {base_url}', flush=True)
+    print('  [Hybrid]   install-both:', f'erhai-woa-deploy install-both --auto-gpt --source {base_url}', flush=True)
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *hargs, **hkwargs):

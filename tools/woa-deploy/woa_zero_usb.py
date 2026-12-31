@@ -28,11 +28,95 @@ import tempfile
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+if str(REPO / 'tools/installer') not in sys.path:
+    sys.path.insert(0, str(REPO / 'tools/installer'))
 import bcd_hive  # noqa: E402
+import layout as erhai_layout  # noqa: E402
 
 SECTOR_BYTES = 4096
+
+
+def discover_gpt_targets(disk: str = '/dev/sda', *, runner=subprocess.check_output) -> dict:
+    """Read live GPT via sgdisk, validate via layout.py, and return partition devices & GUIDs."""
+    pr = runner(['sgdisk', '--print', disk], text=True)
+    nums = []
+    for line in pr.splitlines():
+        parts = line.split()
+        if len(parts) >= 6 and parts[0].isdigit():
+            nums.append(int(parts[0]))
+    if not nums:
+        raise ValueError(f'No GPT partitions reported on {disk}')
+    info_chunks = [runner(['sgdisk', f'--info={n}', disk], text=True) for n in nums]
+    table = erhai_layout.parse(pr + '\n' + '\n'.join(info_chunks))
+    kind = erhai_layout.validate(table)
+    if 'windows' not in kind:
+        raise ValueError(f'Disk {disk} layout {kind!r} has no Windows partition')
+
+    def dev_path(num: int) -> str:
+        return f'{disk}p{num}' if disk[-1].isdigit() else f'{disk}{num}'
+
+    win_p = table.part(erhai_layout.WINDOWS_NAME)
+    esp_p = table.part(erhai_layout.ESP_NAME)
+    out = {
+        'disk': disk,
+        'layout_kind': kind,
+        'disk_guid': table.guid,
+        'esp_dev': dev_path(esp_p.number),
+        'esp_part_guid': esp_p.guid,
+        'win_dev': dev_path(win_p.number),
+        'win_part_guid': win_p.guid,
+        'winpe_dev': None,
+        'winpe_part_guid': None,
+        'winpe_first_lba': None,
+    }
+    if any(p.name == erhai_layout.WINPE_NAME for p in table.parts):
+        pe_p = table.part(erhai_layout.WINPE_NAME)
+        out.update({
+            'winpe_dev': dev_path(pe_p.number),
+            'winpe_part_guid': pe_p.guid,
+            'winpe_first_lba': pe_p.first,
+        })
+    return out
+
+
+def fetch_lan_entries(
+    source_url: str,
+    dest_root: Path,
+    *,
+    prefix: str | None = None,
+    exact_rels: tuple[str, ...] | None = None,
+    opener=urllib.request.urlopen,
+) -> list[str]:
+    """Fetch selected files from a serve-lan HTTP manifest.json with strict SHA-256 verification."""
+    base = source_url.rstrip('/')
+    manifest = json.loads(opener(f'{base}/manifest.json', timeout=30).read())
+    fetched: list[str] = []
+    for entry in manifest.get('files', []):
+        rel = entry['rel']
+        if prefix is not None and not rel.startswith(prefix):
+            continue
+        if exact_rels is not None and rel not in exact_rels:
+            continue
+        dst = dest_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        partial = dst.with_name(dst.name + '.partial')
+        try:
+            req = urllib.request.Request(f'{base}/{rel}', headers={'User-Agent': 'opd2409-woa-zero-usb'})
+            with opener(req, timeout=300) as resp, partial.open('wb') as out_f:
+                shutil.copyfileobj(resp, out_f, 1 << 20)
+            if entry.get('sha256'):
+                got = sha256_file(partial)
+                if got != entry['sha256'].lower():
+                    raise ValueError(f'SHA-256 mismatch on {rel}: got {got}, want {entry["sha256"]}')
+            partial.replace(dst)
+        except Exception:
+            partial.unlink(missing_ok=True)
+            raise
+        fetched.append(rel)
+    return fetched
 
 
 def sha256_file(path: Path) -> str:
@@ -183,9 +267,11 @@ def stage_winpe(
 
 def direct_apply(
     *,
-    wim: str,
+    wim: str | None = None,
+    source: str | None = None,
     win_dev: str,
-    esp_mount: Path,
+    esp_mount: Path | None,
+    esp_dev: str | None = None,
     disk_guid: str,
     esp_part_guid: str,
     win_part_guid: str,
@@ -196,14 +282,25 @@ def direct_apply(
     winpe_part_guid: str | None = None,
     dry_run: bool = False,
     runner=subprocess.run,
+    opener=urllib.request.urlopen,
 ) -> dict:
     """Scheme 2: Format `windows` NTFS (-s 4096), wimlib-apply image, generate UEFI BCD hive, stage drivers."""
+    if not wim and not source:
+        raise ValueError('direct-apply requires either --wim or --source')
+    if not wim and source:
+        if is_http_url(source):
+            wim = f"{source.rstrip('/')}/sources/install.esd"
+        else:
+            s_path = Path(source)
+            wim = str(s_path / ('sources/install.wim' if (s_path / 'sources/install.wim').is_file() else 'sources/install.esd'))
+
+    esp_target_label = str(esp_mount) if esp_mount is not None else f'<mount:{esp_dev}>'
     mkntfs_cmd = ['mkntfs', '-Q', '-L', 'Windows', '-s', str(SECTOR_BYTES), win_dev]
     apply_cmd = ['wimlib-imagex', 'apply', '<wim>', str(index), win_dev]
-    esp_boot = esp_mount / 'EFI/Microsoft/Boot'
+    esp_boot_label = Path(esp_target_label) / 'EFI/Microsoft/Boot'
     extract_cmd = [
         'wimlib-imagex', 'extract', '<wim>', str(index),
-        '/Windows/Boot/EFI/bootmgfw.efi', f'--dest-dir={esp_boot}', '--no-acls',
+        '/Windows/Boot/EFI/bootmgfw.efi', f'--dest-dir={esp_boot_label}', '--no-acls',
     ]
 
     # Build and independently verify BCD hive even during dry-run!
@@ -216,9 +313,11 @@ def direct_apply(
     summary = {
         'scheme': 'direct-apply',
         'wim': wim,
+        'source': source,
         'index': index,
         'win_dev': win_dev,
-        'esp_mount': str(esp_mount),
+        'esp_mount': esp_target_label,
+        'esp_dev': esp_dev,
         'drivers_dir': drivers_dir,
         'testsigning': testsigning,
         'commands': [mkntfs_cmd, apply_cmd, extract_cmd],
@@ -231,43 +330,82 @@ def direct_apply(
 
     with tempfile.TemporaryDirectory(prefix='woa-direct-') as td:
         tmp = Path(td)
-        wim_path = download_url(wim, tmp / Path(wim).name) if is_http_url(wim) else Path(wim)
-        if not wim_path.is_file():
-            raise FileNotFoundError(f'WIM/ESD not found: {wim_path}')
+        mounted_temp_esp = False
+        real_esp_mount = esp_mount
+        if real_esp_mount is None:
+            if not esp_dev:
+                raise ValueError('Either --esp-mount or --esp-dev (via --auto-gpt) is required')
+            real_esp_mount = tmp / 'esp-mnt'
+            real_esp_mount.mkdir()
+            _run(['mount', '-t', 'vfat', '-w', esp_dev, str(real_esp_mount)], runner=runner)
+            mounted_temp_esp = True
 
-        real_apply = ['wimlib-imagex', 'apply', str(wim_path), str(index), win_dev]
-        real_extract = [
-            'wimlib-imagex', 'extract', str(wim_path), str(index),
-            '/Windows/Boot/EFI/bootmgfw.efi', f'--dest-dir={esp_boot}', '--no-acls',
-        ]
-        _run(mkntfs_cmd, runner=runner)
-        _run(real_apply, runner=runner)
-
-        esp_boot.mkdir(parents=True, exist_ok=True)
-        _run(real_extract, runner=runner)
-        (esp_boot / 'BCD').write_bytes(bcd_bytes)
-
-        # Stage SetupComplete.cmd (+ optional drivers) via ntfs-3g mount; fallback to ntfscp if FUSE unavailable.
-        setup_cmd_file = tmp / 'SetupComplete.cmd'
-        setup_cmd_file.write_text(build_setup_complete_cmd(), encoding='utf-8')
-        mnt = tmp / 'win-mnt'
-        mnt.mkdir()
         try:
-            _run(['ntfs-3g', '-o', 'rw', win_dev, str(mnt)], runner=runner)
+            esp_boot = real_esp_mount / 'EFI/Microsoft/Boot'
+            staged_drv_dir: Path | None = Path(drivers_dir) if drivers_dir else None
+
+            if source and is_http_url(source):
+                dl_root = tmp / 'lan'
+                # Pull install image (prefer install.esd, fallback install.wim) + all 21-in-1 drivers with SHA-256 check.
+                got_wim = fetch_lan_entries(
+                    source, dl_root, exact_rels=('sources/install.esd', 'sources/install.wim'), opener=opener,
+                )
+                if not got_wim:
+                    raise FileNotFoundError(f'No sources/install.esd or sources/install.wim in {source}/manifest.json')
+                wim_path = dl_root / got_wim[0]
+                got_drv = fetch_lan_entries(
+                    source, dl_root, prefix='ErhaiPack/Erhai-WoA-Drivers-Standard/', opener=opener,
+                )
+                if got_drv and staged_drv_dir is None:
+                    staged_drv_dir = dl_root / 'ErhaiPack/Erhai-WoA-Drivers-Standard'
+                summary['lan_wim_fetched'] = got_wim[0]
+                summary['lan_driver_files_fetched'] = len(got_drv)
+            else:
+                wim_path = download_url(wim, tmp / Path(wim).name) if is_http_url(wim) else Path(wim)
+                if source and staged_drv_dir is None:
+                    cand = Path(source) / 'ErhaiPack/Erhai-WoA-Drivers-Standard'
+                    if cand.is_dir():
+                        staged_drv_dir = cand
+            if not wim_path.is_file():
+                raise FileNotFoundError(f'WIM/ESD not found: {wim_path}')
+
+            real_apply = ['wimlib-imagex', 'apply', str(wim_path), str(index), win_dev]
+            real_extract = [
+                'wimlib-imagex', 'extract', str(wim_path), str(index),
+                '/Windows/Boot/EFI/bootmgfw.efi', f'--dest-dir={esp_boot}', '--no-acls',
+            ]
+            _run(mkntfs_cmd, runner=runner)
+            _run(real_apply, runner=runner)
+
+            esp_boot.mkdir(parents=True, exist_ok=True)
+            _run(real_extract, runner=runner)
+            (esp_boot / 'BCD').write_bytes(bcd_bytes)
+
+            # Stage SetupComplete.cmd (+ optional drivers) via ntfs-3g mount; fallback to ntfscp if FUSE unavailable.
+            setup_cmd_file = tmp / 'SetupComplete.cmd'
+            setup_cmd_file.write_text(build_setup_complete_cmd(), encoding='utf-8')
+            mnt = tmp / 'win-mnt'
+            mnt.mkdir()
             try:
-                scripts_dir = mnt / 'Windows/Setup/Scripts'
-                scripts_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(setup_cmd_file, scripts_dir / 'SetupComplete.cmd')
-                if drivers_dir and Path(drivers_dir).is_dir():
-                    dst_drv = mnt / 'ErhaiPack/Erhai-WoA-Drivers-Standard'
-                    shutil.copytree(Path(drivers_dir), dst_drv, dirs_exist_ok=True)
-                summary['driver_stage_method'] = 'ntfs-3g'
-            finally:
+                _run(['ntfs-3g', '-o', 'rw', win_dev, str(mnt)], runner=runner)
+                try:
+                    scripts_dir = mnt / 'Windows/Setup/Scripts'
+                    scripts_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(setup_cmd_file, scripts_dir / 'SetupComplete.cmd')
+                    if staged_drv_dir and staged_drv_dir.is_dir():
+                        dst_drv = mnt / 'ErhaiPack/Erhai-WoA-Drivers-Standard'
+                        shutil.copytree(staged_drv_dir, dst_drv, dirs_exist_ok=True)
+                    summary['driver_stage_method'] = 'ntfs-3g'
+                finally:
+                    _run(['sync'], runner=runner)
+                    _run(['umount', str(mnt)], runner=runner)
+            except Exception:
+                _run(['ntfscp', win_dev, str(setup_cmd_file), '/Windows/Setup/Scripts/SetupComplete.cmd'], runner=runner)
+                summary['driver_stage_method'] = 'ntfscp-fallback'
+        finally:
+            if mounted_temp_esp:
                 _run(['sync'], runner=runner)
-                _run(['umount', str(mnt)], runner=runner)
-        except Exception:
-            _run(['ntfscp', win_dev, str(setup_cmd_file), '/Windows/Setup/Scripts/SetupComplete.cmd'], runner=runner)
-            summary['driver_stage_method'] = 'ntfscp-fallback'
+                _run(['umount', str(real_esp_mount)], runner=runner)
 
     return summary
 
@@ -278,37 +416,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     ps = sub.add_parser('stage-winpe', help='Scheme 1: Stage internal FAT32 WinPE partition (zero USB)')
     ps.add_argument('--source', required=True, help='Prepared local dir or LAN HTTP server URL')
-    ps.add_argument('--winpe-dev', required=True, help='Target FAT32 winpe block device')
+    ps.add_argument('--winpe-dev', default=None, help='Target FAT32 winpe block device (optional with --auto-gpt)')
     ps.add_argument('--first-lba', type=int, default=None)
+    ps.add_argument('--auto-gpt', action='store_true', help='Discover partition devices & GUIDs from live GPT')
+    ps.add_argument('--disk', default='/dev/sda')
     ps.add_argument('--dry-run', action='store_true')
 
     pd = sub.add_parser('direct-apply', help='Scheme 2: Apply install.esd/wim directly to NTFS + write BCD (zero USB & WinPE)')
-    pd.add_argument('--wim', required=True, help='Local path or LAN HTTP URL to install.esd/install.wim')
+    pd.add_argument('--source', default=None, help='Prepared local dir or LAN HTTP server URL (auto-fetches ESD + drivers)')
+    pd.add_argument('--wim', default=None, help='Local path or LAN HTTP URL to install.esd/install.wim')
     pd.add_argument('--index', type=int, default=1)
     pd.add_argument('--drivers-dir', default=None, help='Path to Erhai-WoA-Drivers-Standard directory')
-    pd.add_argument('--win-dev', required=True, help='Target NTFS windows block device')
-    pd.add_argument('--esp-mount', type=Path, required=True, help='Mounted macos_esp FAT32 directory')
-    pd.add_argument('--disk-guid', required=True)
-    pd.add_argument('--esp-part-guid', required=True)
-    pd.add_argument('--win-part-guid', required=True)
+    pd.add_argument('--win-dev', default=None, help='Target NTFS windows block device (optional with --auto-gpt)')
+    pd.add_argument('--esp-mount', type=Path, default=None, help='Mounted macos_esp FAT32 dir (auto-mounted with --auto-gpt)')
+    pd.add_argument('--disk-guid', default=None)
+    pd.add_argument('--esp-part-guid', default=None)
+    pd.add_argument('--win-part-guid', default=None)
     pd.add_argument('--winpe-part-guid', default=None)
+    pd.add_argument('--auto-gpt', action='store_true', help='Discover partition devices & GUIDs from live GPT')
+    pd.add_argument('--disk', default='/dev/sda')
     pd.add_argument('--locale', default='zh-CN')
     pd.add_argument('--testsigning', action='store_true')
     pd.add_argument('--dry-run', action='store_true')
 
     pb = sub.add_parser('install-both', help='Hybrid: Scheme 2 direct apply + Scheme 1 internal WinPE fallback')
-    pb.add_argument('--source', required=True, help='Prepared local dir or LAN HTTP server URL (for WinPE)')
-    pb.add_argument('--wim', required=True, help='Local path or LAN HTTP URL to install.esd/install.wim')
+    pb.add_argument('--source', required=True, help='Prepared local dir or LAN HTTP server URL')
+    pb.add_argument('--wim', default=None, help='Optional override path/URL to install.esd/install.wim')
     pb.add_argument('--index', type=int, default=1)
     pb.add_argument('--drivers-dir', default=None)
-    pb.add_argument('--win-dev', required=True)
-    pb.add_argument('--winpe-dev', required=True)
+    pb.add_argument('--win-dev', default=None)
+    pb.add_argument('--winpe-dev', default=None)
     pb.add_argument('--first-lba', type=int, default=None)
-    pb.add_argument('--esp-mount', type=Path, required=True)
-    pb.add_argument('--disk-guid', required=True)
-    pb.add_argument('--esp-part-guid', required=True)
-    pb.add_argument('--win-part-guid', required=True)
-    pb.add_argument('--winpe-part-guid', required=True)
+    pb.add_argument('--esp-mount', type=Path, default=None)
+    pb.add_argument('--disk-guid', default=None)
+    pb.add_argument('--esp-part-guid', default=None)
+    pb.add_argument('--win-part-guid', default=None)
+    pb.add_argument('--winpe-part-guid', default=None)
+    pb.add_argument('--auto-gpt', action='store_true', help='Discover partition devices & GUIDs from live GPT')
+    pb.add_argument('--disk', default='/dev/sda')
     pb.add_argument('--locale', default='zh-CN')
     pb.add_argument('--testsigning', action='store_true')
     pb.add_argument('--dry-run', action='store_true')
@@ -317,24 +462,52 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    gpt = discover_gpt_targets(args.disk) if getattr(args, 'auto_gpt', False) else None
+
     if args.cmd == 'stage-winpe':
-        res = stage_winpe(source=args.source, winpe_dev=args.winpe_dev, first_lba=args.first_lba, dry_run=args.dry_run)
+        winpe_dev = args.winpe_dev or (gpt['winpe_dev'] if gpt else None)
+        first_lba = args.first_lba if args.first_lba is not None else (gpt['winpe_first_lba'] if gpt else None)
+        if not winpe_dev:
+            raise SystemExit('stage-winpe requires --winpe-dev or --auto-gpt with a winpe partition')
+        res = stage_winpe(source=args.source, winpe_dev=winpe_dev, first_lba=first_lba, dry_run=args.dry_run)
     elif args.cmd == 'direct-apply':
+        win_dev = args.win_dev or (gpt['win_dev'] if gpt else None)
+        esp_dev = gpt['esp_dev'] if gpt else None
+        disk_guid = args.disk_guid or (gpt['disk_guid'] if gpt else None)
+        esp_guid = args.esp_part_guid or (gpt['esp_part_guid'] if gpt else None)
+        win_guid = args.win_part_guid or (gpt['win_part_guid'] if gpt else None)
+        winpe_guid = args.winpe_part_guid or (gpt['winpe_part_guid'] if gpt else None)
+        if not all((win_dev, disk_guid, esp_guid, win_guid)):
+            raise SystemExit('direct-apply requires --win-dev/--disk-guid/--esp-part-guid/--win-part-guid or --auto-gpt')
+        if args.esp_mount is None and not esp_dev:
+            raise SystemExit('direct-apply requires --esp-mount or --auto-gpt')
         res = direct_apply(
-            wim=args.wim, win_dev=args.win_dev, esp_mount=args.esp_mount,
-            disk_guid=args.disk_guid, esp_part_guid=args.esp_part_guid, win_part_guid=args.win_part_guid,
+            wim=args.wim, source=args.source, win_dev=win_dev, esp_mount=args.esp_mount, esp_dev=esp_dev,
+            disk_guid=disk_guid, esp_part_guid=esp_guid, win_part_guid=win_guid,
             drivers_dir=args.drivers_dir, index=args.index, locale=args.locale,
-            testsigning=args.testsigning, winpe_part_guid=args.winpe_part_guid, dry_run=args.dry_run,
+            testsigning=args.testsigning, winpe_part_guid=winpe_guid, dry_run=args.dry_run,
         )
     else:
+        win_dev = args.win_dev or (gpt['win_dev'] if gpt else None)
+        winpe_dev = args.winpe_dev or (gpt['winpe_dev'] if gpt else None)
+        first_lba = args.first_lba if args.first_lba is not None else (gpt['winpe_first_lba'] if gpt else None)
+        esp_dev = gpt['esp_dev'] if gpt else None
+        disk_guid = args.disk_guid or (gpt['disk_guid'] if gpt else None)
+        esp_guid = args.esp_part_guid or (gpt['esp_part_guid'] if gpt else None)
+        win_guid = args.win_part_guid or (gpt['win_part_guid'] if gpt else None)
+        winpe_guid = args.winpe_part_guid or (gpt['winpe_part_guid'] if gpt else None)
+        if not all((win_dev, winpe_dev, disk_guid, esp_guid, win_guid, winpe_guid)):
+            raise SystemExit('install-both requires all devices/GUIDs or --auto-gpt with a winpe partition')
+        if args.esp_mount is None and not esp_dev:
+            raise SystemExit('install-both requires --esp-mount or --auto-gpt')
         r_win = direct_apply(
-            wim=args.wim, win_dev=args.win_dev, esp_mount=args.esp_mount,
-            disk_guid=args.disk_guid, esp_part_guid=args.esp_part_guid, win_part_guid=args.win_part_guid,
+            wim=args.wim, source=args.source, win_dev=win_dev, esp_mount=args.esp_mount, esp_dev=esp_dev,
+            disk_guid=disk_guid, esp_part_guid=esp_guid, win_part_guid=win_guid,
             drivers_dir=args.drivers_dir, index=args.index, locale=args.locale,
-            testsigning=args.testsigning, winpe_part_guid=args.winpe_part_guid, dry_run=args.dry_run,
+            testsigning=args.testsigning, winpe_part_guid=winpe_guid, dry_run=args.dry_run,
         )
         r_pe = stage_winpe(
-            source=args.source, winpe_dev=args.winpe_dev, first_lba=args.first_lba, dry_run=args.dry_run,
+            source=args.source, winpe_dev=winpe_dev, first_lba=first_lba, dry_run=args.dry_run,
         )
         res = {'scheme': 'install-both', 'direct_apply': r_win, 'stage_winpe': r_pe, 'hardware_tested': False}
     print(json.dumps(res, indent=2))

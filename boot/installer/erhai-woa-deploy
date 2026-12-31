@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Convenience wrapper inside installer.img for dual zero-USB Windows 11 ARM64 deployment.
+exec /usr/bin/python3.12 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py "$@"

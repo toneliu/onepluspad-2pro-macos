@@ -23,7 +23,7 @@ import tomllib
 REPO = Path(__file__).resolve().parents[1]
 # The P sources the environment runs, at their repository paths under /opt/erhai/src.
 SOURCES = ('VERSION', 'NOTICE', 'LICENSE', 'LICENSES', 'pins', 'boards', 'boot/menu', 'boot/adt', 'image', 'tools/build',
-           'tools/board.py', 'tools/build-support', 'tools/installer', 'tools/boot-hook.py', 'tools/project_identity.py',
+           'tools/board.py', 'tools/build-support', 'tools/installer', 'tools/woa-deploy', 'tools/boot-hook.py', 'tools/project_identity.py',
            'tools/erhai-memory.py', 'tools/fetch-inputs.py', 'tools/apple_aea.py', 'tools/boot-build-kc.py',
            'tools/boot-build-diagnostics.py', 'firmware/vendor/erhai', 'kernel/config/desktop-kc-keep.txt',
            'userland/firmware-loader/org.unixnu.adreno-firmware.plist', 'drivers/soc/sensors/make-erhai-sensor-pack.py',
@@ -45,9 +45,12 @@ PROGRAMS = {
     'usr/bin/zstd': 'zstd', 'usr/bin/cpio': 'cpio',
     'usr/sbin/wpa_supplicant': 'wpa_supplicant', 'usr/bin/tar': 'tar',
     'usr/bin/unshare': 'unshare',
+    'usr/bin/wimlib-imagex': 'wimlib-imagex',
+    'sbin/mkntfs': 'mkntfs', 'bin/ntfs-3g': 'ntfs-3g', 'bin/ntfsfix': 'ntfsfix', 'sbin/ntfscp': 'ntfscp',
 }
-LINKS = {'mkfs.ext4': 'mke2fs', 'fsck.ext4': 'e2fsck', 'mkfs.vfat': 'mkfs.fat', 'unzstd': 'zstd',
-         'python3': '../usr/bin/python3.12', 'python3.12': '../usr/bin/python3.12'}
+LINKS = {'mkfs.ext4': 'mke2fs', 'fsck.ext4': 'e2fsck', 'mkfs.vfat': 'mkfs.fat', 'mkfs.ntfs': 'mkntfs',
+         'wimapply': 'wimlib-imagex', 'wimextract': 'wimlib-imagex', 'wiminfo': 'wimlib-imagex',
+         'unzstd': 'zstd', 'python3': '../usr/bin/python3.12', 'python3.12': '../usr/bin/python3.12'}
 APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip '
            'sha256sum stat cp mv rm printf reboot poweroff insmod rmmod lsmod readlink ls ip udhcpc date chown du '
            'env grep cut wc kill ps pidof dmesg chmod touch mktemp unxz timeout hexdump find sort uniq df free seq').split()
@@ -70,6 +73,9 @@ PROBES = {
     'zstd': (['--version'], 'Zstandard'), 'cpio': (['--version'], 'GNU cpio'),
     'wpa_supplicant': (['-v'], 'wpa_supplicant v2'),
     'tar': (['--version'], 'GNU tar'), 'mkapfs': (['-v'], 'mkapfs '), 'apfsck': (['-v'], 'apfsck '),
+    'wimlib-imagex': (['--version'], 'wimlib-imagex'), 'mkntfs': (['--version'], 'mkntfs'),
+    'ntfs-3g': (['--version'], 'ntfs-3g'), 'ntfsfix': (['--version'], 'ntfsfix'),
+    'ntfscp': (['--version'], 'ntfscp'),
     'macho-inventory': (['/tmp'], 'inventory: 0 files'), 'erhai-installer-ui': (['--help'], 'usage: erhai-installer-ui'),
     'reboot-bootloader': None,   # it only restarts the machine it runs on
 }

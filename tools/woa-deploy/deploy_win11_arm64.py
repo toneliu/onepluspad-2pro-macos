@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.server
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 import zipfile
@@ -570,6 +573,63 @@ def cmd_build_winpe_usb(args: argparse.Namespace) -> int:
     return 0 if winpe['bootaa64_pe'].get('ok') else 1
 
 
+def build_lan_manifest(root_dir: Path) -> dict:
+    """Build a read-only JSON manifest (excluding *.iso) for zero-USB LAN staging."""
+    files = []
+    for p in sorted(root_dir.rglob('*')):
+        if not p.is_file() or p.suffix.lower() == '.iso':
+            continue
+        rel = p.relative_to(root_dir).as_posix()
+        files.append({'rel': rel, 'size_bytes': p.stat().st_size, 'sha256': sha256_file(p)})
+    return {'files': files, 'hardware_tested': False}
+
+
+def cmd_serve_lan(args: argparse.Namespace) -> int:
+    root_dir = args.dir.resolve()
+    if not root_dir.is_dir():
+        raise SystemExit(f'Directory not found: {root_dir}')
+    manifest = build_lan_manifest(root_dir)
+    manifest_bytes = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
+
+    # Best-effort LAN IP detection (no outbound packets sent).
+    lan_ip = 'YOUR_PC_IP'
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('10.255.255.255', 1))
+            lan_ip = s.getsockname()[0]
+    except OSError:
+        pass
+
+    base_url = f'http://{lan_ip}:{args.port}'
+    print(f'Serving {root_dir} ({len(manifest["files"])} files) at {base_url}/', flush=True)
+    print('  [Scheme 1] stage-winpe :', f'python3 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py stage-winpe --source {base_url} --winpe-dev /dev/disk/by-partlabel/winpe', flush=True)
+    print('  [Scheme 2] direct-apply:', f'python3 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py direct-apply --wim {base_url}/sources/install.esd --win-dev /dev/disk/by-partlabel/windows --esp-mount /mnt/esp --disk-guid <DISK_GUID> --esp-part-guid <ESP_GUID> --win-part-guid <WIN_GUID>', flush=True)
+    print('  [Hybrid]   install-both:', f'python3 /opt/erhai/src/tools/woa-deploy/woa_zero_usb.py install-both --source {base_url} --wim {base_url}/sources/install.esd --win-dev /dev/disk/by-partlabel/windows --winpe-dev /dev/disk/by-partlabel/winpe --esp-mount /mnt/esp --disk-guid <DISK_GUID> --esp-part-guid <ESP_GUID> --win-part-guid <WIN_GUID> --winpe-part-guid <WINPE_GUID>', flush=True)
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *hargs, **hkwargs):
+            super().__init__(*hargs, directory=str(root_dir), **hkwargs)
+
+        def do_GET(self):
+            if self.path.split('?', 1)[0] == '/manifest.json':
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(manifest_bytes)))
+                self.end_headers()
+                self.wfile.write(manifest_bytes)
+                return
+            super().do_GET()
+
+    server = http.server.ThreadingHTTPServer(('0.0.0.0', args.port), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def cmd_verify_esp(args: argparse.Namespace) -> int:
     report = verify_esp(args.esp)
     print(json.dumps(report, indent=2))
@@ -614,6 +674,11 @@ def build_parser() -> argparse.ArgumentParser:
     pv = sub.add_parser('verify-esp', help='Check mounted macos_esp for Windows chainload readiness')
     pv.add_argument('--esp', type=Path, required=True)
     pv.set_defaults(func=cmd_verify_esp)
+
+    pl = sub.add_parser('serve-lan', help='Serve prepared win11-usb-ready dir over LAN HTTP for zero-USB install')
+    pl.add_argument('--dir', type=Path, required=True)
+    pl.add_argument('--port', type=int, default=18080)
+    pl.set_defaults(func=cmd_serve_lan)
     return p
 
 

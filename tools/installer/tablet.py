@@ -254,7 +254,7 @@ class TabletInstaller(main.Installer):
             layout=layout, action=mode, work=work, erase_android=True, execute=True, android_backup=None, backup=None,
             next_boot=None, reinstall_system=False, keep_android_linux=mode == 'reinstall-macos',
             android_gib=(sizes or {}).get('android'), linux_gib=(sizes or {}).get('linux'),
-            windows_gib=(sizes or {}).get('windows'), woa_uefi=None)
+            windows_gib=(sizes or {}).get('windows'), winpe_gib=(sizes or {}).get('winpe'), woa_uefi=None)
         try:
             super().__init__(args, fastboot, shell, board_toml=board_toml, gop_toml=gop_toml)
             self.work.mkdir(parents=True, exist_ok=True)
@@ -730,7 +730,8 @@ class TabletInstaller(main.Installer):
             self.check_slot('android' in LAYOUT_SYSTEMS[self.args.layout], keep)
             new = self.table if keep else plan(self.table, self.args.layout, 0, android_gib=self.args.android_gib,
                                                linux_gib=self.args.linux_gib,
-                                               windows_gib=getattr(self.args, 'windows_gib', None))
+                                               windows_gib=getattr(self.args, 'windows_gib', None),
+                                               winpe_gib=getattr(self.args, 'winpe_gib', None))
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
             cmd = commands(self.table, new)
             if keep:

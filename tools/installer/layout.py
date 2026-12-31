@@ -32,6 +32,8 @@ NVRAM = '7E0056A9-C6BC-4A77-BDBA-D5535F1C827B'
 ESP_NAME = 'macos_esp'
 NVRAM_NAME = 'macos_nvram'
 LINUX_ROOTFS_NAME = 'linux_rootfs'
+WINPE_NAME = 'winpe'
+WINPE_MIN_GIB = 4
 WINDOWS_NAME = 'windows'
 MACOS_NAME = 'macos'
 # The boot partitions of slot A an installation backs up and restores, and the bootloader's, which are only kept beside them:
@@ -56,6 +58,7 @@ TYPES = {
     'userdata': ANDROID,
     LINUX_ROOTFS_NAME: LINUX,
     'linux_data': LINUX,
+    WINPE_NAME: WINDOWS,
     WINDOWS_NAME: WINDOWS,
     ESP_NAME: EFI,
     NVRAM_NAME: NVRAM,
@@ -208,16 +211,22 @@ def validate(table):
         (): 'stock',
         tuple(linux): 'linux',
         tuple(windows): 'windows',
+        (WINPE_NAME, *windows): 'windows',
         (*linux, *windows): 'linux-windows',
+        (*linux, WINPE_NAME, *windows): 'linux-windows',
         tuple(macos): 'macos',
         (*linux, *macos): 'linux-macos',
         (*windows, *macos): 'windows-macos',
+        (WINPE_NAME, *windows, *macos): 'windows-macos',
         (*linux, *windows, *macos): 'linux-windows-macos',
+        (*linux, WINPE_NAME, *windows, *macos): 'linux-windows-macos',
     }
     kind = kinds.get(tuple(p.name for p in tail))
     need(kind, 'Unrecognized partition layout')
     for part in tail:
         need(part.kind == TYPES[part.name], f'Wrong type for {part.name}')
+    if any(p.name == WINPE_NAME for p in tail):
+        need(table.part(WINPE_NAME).size >= WINPE_MIN_GIB * GIB, 'Unexpected WinPE size')
     if 'windows' in kind:
         need(table.part(WINDOWS_NAME).size >= CFG['windows_gib'] * GIB, 'Unexpected Windows size')
     if kind.endswith('macos'):
@@ -227,7 +236,7 @@ def validate(table):
     return kind
 
 
-def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None, windows_gib=None):
+def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None, windows_gib=None, winpe_gib=None):
     """DISK_BYTES: the system disk the macos partition stores (0 to size the partition only)."""
     validate(table)
     need(layout in LAYOUT_SYSTEMS, 'Unknown requested layout')
@@ -265,6 +274,10 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None, windows
     else:
         need(linux_gib is None, '--linux-gib applies only to layouts with Linux')
     if want_win:
+        if winpe_gib is not None:
+            need(isinstance(winpe_gib, int) and winpe_gib >= WINPE_MIN_GIB,
+                 f'winpe-gib must be at least {WINPE_MIN_GIB} GiB')
+            add(WINPE_NAME, align(winpe_gib * GIB // SECTOR))
         win_min = CFG['windows_gib']
         if windows_gib is not None:
             need(isinstance(windows_gib, int) and windows_gib >= win_min,
@@ -276,6 +289,7 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None, windows
         add(WINDOWS_NAME, win_blocks)
     else:
         need(windows_gib is None, '--windows-gib applies only to layouts with Windows')
+        need(winpe_gib is None, '--winpe-gib applies only to layouts with Windows')
     add('macos_esp', GIB // SECTOR)
     add(NVRAM_NAME, nvram_bytes // SECTOR)
     add(MACOS_NAME, table.last + 1 - cursor)
@@ -339,6 +353,12 @@ def show(table):
 def mkfs_esp(first, device):
     """The command that makes a fresh macos_esp on DEVICE, the partition starting at sector FIRST."""
     return ['mkfs.fat', '-F', '32', '-S', str(SECTOR), '-s', '1', '-g', '1/1', '-h', str(first), '-n', 'MACOS_ESP',
+            str(device)]
+
+
+def mkfs_winpe(first, device):
+    """The command that makes a fresh local WinPE FAT32 partition on DEVICE (Scheme 1 zero-USB)."""
+    return ['mkfs.fat', '-F', '32', '-S', str(SECTOR), '-s', '1', '-g', '1/1', '-h', str(first), '-n', 'WINPE',
             str(device)]
 
 

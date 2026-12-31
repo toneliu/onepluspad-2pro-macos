@@ -246,6 +246,96 @@ class TestWoaZeroUsb(unittest.TestCase):
                 )
             self.assertFalse((root / 'bad/ErhaiPack/Erhai-WoA-Drivers-Standard/Drivers/a.inf.partial').exists())
 
+    def test_udp_lan_discovery_beacon_roundtrip(self):
+        import json as _json
+        import socket as _socket
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'sources').mkdir()
+            (root / 'sources/install.esd').write_bytes(b'MSWIM\x00\x00\x00')
+            (root / 'sources/boot.wim').write_bytes(b'MSWIM\x00\x00\x00')
+            manifest = DEPLOY.build_lan_manifest(root)
+            raw = DEPLOY.build_discovery_payload(root, manifest, 'http://192.168.1.99:18080')
+            parsed = woa_zero_usb.parse_discovery_packet(raw)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed['url'], 'http://192.168.1.99:18080')
+            self.assertEqual(parsed['files'], 2)
+            self.assertTrue(parsed['has_esd'])
+            self.assertTrue(parsed['has_winpe'])
+
+            # Invalid packets must be ignored cleanly
+            self.assertIsNone(woa_zero_usb.parse_discovery_packet(b'not-json'))
+            self.assertIsNone(woa_zero_usb.parse_discovery_packet(_json.dumps({'proto': 'wrong', 'url': 'http://x'}).encode()))
+            self.assertIsNone(woa_zero_usb.parse_discovery_packet(_json.dumps({'proto': DEPLOY.WOA_DISCOVERY_PROTO, 'url': 'ftp://x'}).encode()))
+
+            # Live loopback beacon responder test on ephemeral port
+            probe_sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+            probe_sock.bind(('127.0.0.1', 0))
+            port = probe_sock.getsockname()[1]
+            probe_sock.close()
+            stop, thread = DEPLOY._start_discovery_beacon(raw, port=port)
+            try:
+                if thread is not None:
+                    with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as cli:
+                        cli.settimeout(1.0)
+                        cli.sendto(DEPLOY.WOA_DISCOVERY_QUERY, ('127.0.0.1', port))
+                        reply, _ = cli.recvfrom(2048)
+                    self.assertEqual(woa_zero_usb.parse_discovery_packet(reply)['url'], 'http://192.168.1.99:18080')
+            finally:
+                stop.set()
+                if thread is not None:
+                    thread.join(timeout=1.0)
+
+    def test_setup_server_deploy_windows_wiring(self):
+        import types
+        sys.path.insert(0, str(REPO / 'tools/installer'))
+        import setup_server
+
+        # Confirm STEPS includes deploy-windows
+        self.assertIn('deploy-windows', setup_server.STEPS)
+        self.assertEqual(setup_server.STEPS['deploy-windows'], ('check', 'download', 'assemble', 'boot'))
+
+        # Verify modes() exposes deploy-windows when windows is installed and not stopped
+        import tablet
+        fake_inst = object.__new__(tablet.TabletInstaller)
+        fake_inst.existing = ('macos', 'windows')
+        fake_inst.installed_layout = lambda: 'android-macos-windows'
+        modes = fake_inst.modes({'version': {'version': '1.0'}, 'identity': {'x': 1}, 'android': True})
+        self.assertIn('deploy-windows', modes)
+        self.assertEqual(modes[1], 'deploy-windows')
+
+        # Verify setup_server rejects stage-winpe when no winpe partition exists
+        sent = []
+        srv = setup_server.Server(lambda line: sent.append(line))
+        srv.probe = types.SimpleNamespace(
+            table=types.SimpleNamespace(parts=[types.SimpleNamespace(name='windows')]),
+        )
+        srv.history.append({'screen': 'woa_deploy', 'servers': []})
+        srv.mark = lambda: None
+        srv.yield_to_host = lambda: False
+        srv.dispatch({'action': 'woa_deploy_start', 'scheme': 'stage-winpe', 'url': 'http://192.168.1.10:18080'})
+        import json as _json
+        last = _json.loads(sent[-1])
+        self.assertEqual(last['screen'], 'woa_deploy')
+        self.assertEqual(last['error'], 'need_winpe')
+
+        # Verify bad URL rejected cleanly
+        srv.dispatch({'action': 'woa_deploy_start', 'scheme': 'direct-apply', 'url': 'ftp://bad'})
+        last = _json.loads(sent[-1])
+        self.assertEqual(last['error'], 'bad_url')
+
+        # Verify download_bytes() returns 3 GiB for deploy-windows
+        srv.mode = 'deploy-windows'
+        self.assertEqual(srv.download_bytes(), 3 * layout.GIB)
+
+        # Verify back() after a failed deploy-windows run resets progress and resends woa_deploy
+        srv.progress = srv.new_progress()
+        srv.history.append({'screen': 'woa_deploy', 'servers': [], 'has_winpe': False, 'scheme': 'direct-apply', 'url': '', 'error': None})
+        srv.back()
+        self.assertIsNone(srv.progress)
+        self.assertEqual(_json.loads(sent[-1])['screen'], 'woa_deploy')
+
 
 if __name__ == '__main__':
     unittest.main()

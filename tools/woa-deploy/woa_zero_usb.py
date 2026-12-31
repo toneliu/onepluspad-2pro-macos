@@ -22,9 +22,11 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
@@ -37,6 +39,68 @@ import bcd_hive  # noqa: E402
 import layout as erhai_layout  # noqa: E402
 
 SECTOR_BYTES = 4096
+WOA_DISCOVERY_PORT = 18081
+WOA_DISCOVERY_PROTO = 'erhai-woa-lan-v1'
+WOA_DISCOVERY_QUERY = b'ERHAI-WOA-DISCOVER'
+
+
+def parse_discovery_packet(raw: bytes) -> dict | None:
+    """Validate and normalize a UDP LAN beacon packet from `deploy_win11_arm64.py serve-lan`."""
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get('proto') != WOA_DISCOVERY_PROTO:
+        return None
+    url = data.get('url')
+    if not isinstance(url, str) or not is_http_url(url):
+        return None
+    return {
+        'host': str(data.get('host') or url),
+        'url': url.rstrip('/'),
+        'files': int(data.get('files') or 0),
+        'has_esd': bool(data.get('has_esd')),
+        'has_winpe': bool(data.get('has_winpe')),
+    }
+
+
+def discover_lan_servers(timeout: float = 1.2, port: int = WOA_DISCOVERY_PORT) -> list[dict]:
+    """Broadcast a discovery probe on UDP PORT and collect unique `serve-lan` PCs."""
+    found: dict[str, dict] = {}
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(('', port))
+        sock.settimeout(0.25)
+        try:
+            sock.sendto(WOA_DISCOVERY_QUERY, ('255.255.255.255', port))
+        except OSError:
+            pass
+        deadline = time.monotonic() + max(0.1, timeout)
+        while time.monotonic() < deadline:
+            try:
+                raw, addr = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if raw.startswith(WOA_DISCOVERY_QUERY):
+                continue
+            item = parse_discovery_packet(raw)
+            if item is None:
+                continue
+            # Prefer beacon URL, falling back to sender IP only when URL contains placeholder.
+            if 'YOUR_PC_IP' in item['url'] and addr and addr[0]:
+                item['url'] = item['url'].replace('YOUR_PC_IP', addr[0])
+            found[item['url']] = item
+    except OSError:
+        return []
+    finally:
+        if sock is not None:
+            sock.close()
+    return sorted(found.values(), key=lambda x: (x['host'].lower(), x['url']))
 
 
 def discover_gpt_targets(disk: str = '/dev/sda', *, runner=subprocess.check_output) -> dict:

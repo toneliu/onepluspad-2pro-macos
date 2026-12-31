@@ -63,6 +63,16 @@ class TestUi4OsInvariants(unittest.TestCase):
         self.assertIn('S_WOA_PENDING_WINPE', self.src)
         self.assertIn('Android、Ubuntu 和 Windows', self.src)
 
+    def test_woa_deploy_zero_usb_wizard_ui(self):
+        self.assertIn('"deploy-windows"', self.src)
+        self.assertIn('build_woa_deploy', self.src)
+        self.assertIn('"woa_deploy"', self.src)
+        self.assertIn('"woa_scan"', self.src)
+        self.assertIn('"woa_deploy_start"', self.src)
+        self.assertIn('n_modes >= 5 ? 156 : 190', self.src)
+        self.assertIn('部署 Windows（免 U 盘）', self.src)
+        self.assertNotIn('INSTALL_WIN11.cmd', self.src)
+
 
 if __name__ == '__main__':
     unittest.main()

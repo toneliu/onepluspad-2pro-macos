@@ -25,11 +25,15 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
 
 WOA_RELEASE_TAG = 'v3-drivers-20261226'
+WOA_DISCOVERY_PORT = 18081
+WOA_DISCOVERY_PROTO = 'erhai-woa-lan-v1'
+WOA_DISCOVERY_QUERY = b'ERHAI-WOA-DISCOVER'
 WOA_BASE_URL = f'https://github.com/zlj857857-alt/onepluspad-2pro-woa/releases/download/{WOA_RELEASE_TAG}'
 WOA_ASSETS = {
     'uefi': {
@@ -584,6 +588,62 @@ def build_lan_manifest(root_dir: Path) -> dict:
     return {'files': files, 'hardware_tested': False}
 
 
+def build_discovery_payload(root_dir: Path, manifest: dict, base_url: str) -> bytes:
+    """Build compact JSON beacon payload advertised over UDP for zero-USB installer auto-discovery."""
+    rels = [f['rel'] for f in manifest.get('files', [])]
+    has_esd = any(r.lower() in ('sources/install.esd', 'sources/install.wim') for r in rels)
+    has_winpe = any(r.lower() == 'sources/boot.wim' for r in rels)
+    payload = {
+        'proto': WOA_DISCOVERY_PROTO,
+        'host': socket.gethostname(),
+        'url': base_url,
+        'files': len(rels),
+        'has_esd': has_esd,
+        'has_winpe': has_winpe,
+    }
+    return json.dumps(payload, separators=(',', ':')).encode('utf-8')
+
+
+def _start_discovery_beacon(payload_bytes: bytes, port: int = WOA_DISCOVERY_PORT) -> tuple[threading.Event, threading.Thread | None]:
+    """Start a best-effort UDP responder + periodic LAN broadcast thread."""
+    stop = threading.Event()
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(('', port))
+        sock.settimeout(0.5)
+    except OSError as exc:
+        print(f'  [WARN] UDP discovery disabled on :{port} ({exc})', flush=True)
+        return stop, None
+
+    def loop() -> None:
+        next_bcast = 0.0
+        try:
+            while not stop.is_set():
+                now = time.monotonic()
+                if now >= next_bcast:
+                    try:
+                        sock.sendto(payload_bytes, ('255.255.255.255', port))
+                    except OSError:
+                        pass
+                    next_bcast = now + 2.0
+                try:
+                    data, addr = sock.recvfrom(1024)
+                    if data and data.strip().startswith(WOA_DISCOVERY_QUERY):
+                        sock.sendto(payload_bytes, addr)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+        finally:
+            sock.close()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return stop, thread
+
+
 def cmd_serve_lan(args: argparse.Namespace) -> int:
     root_dir = args.dir.resolve()
     if not root_dir.is_dir():
@@ -601,7 +661,10 @@ def cmd_serve_lan(args: argparse.Namespace) -> int:
         pass
 
     base_url = f'http://{lan_ip}:{args.port}'
+    beacon_payload = build_discovery_payload(root_dir, manifest, base_url)
+    beacon_stop, beacon_thread = _start_discovery_beacon(beacon_payload, WOA_DISCOVERY_PORT)
     print(f'Serving {root_dir} ({len(manifest["files"])} files) at {base_url}/', flush=True)
+    print(f'  [UDP Discovery] port {WOA_DISCOVERY_PORT} ({WOA_DISCOVERY_PROTO})', flush=True)
     print('  [Scheme 1] stage-winpe :', f'erhai-woa-deploy stage-winpe --auto-gpt --source {base_url}', flush=True)
     print('  [Scheme 2] direct-apply:', f'erhai-woa-deploy direct-apply --auto-gpt --source {base_url}', flush=True)
     print('  [Hybrid]   install-both:', f'erhai-woa-deploy install-both --auto-gpt --source {base_url}', flush=True)
@@ -626,6 +689,9 @@ def cmd_serve_lan(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        beacon_stop.set()
+        if beacon_thread is not None:
+            beacon_thread.join(timeout=1.0)
         server.server_close()
     return 0
 

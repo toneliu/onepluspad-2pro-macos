@@ -45,7 +45,12 @@ enum {
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
     S_REBOOT_MENU, S_REBOOT_IN, S_REBOOTING, S_UNMARKED, S_SLOT_B, S_CHECK_UPDATE, S_CHECKING, S_UP_TO_DATE, S_CHECK_ERR,
     S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_POWERING_OFF, S_HOST_BUSY_TITLE,
-    S_HOST_BUSY_NOTE, S_WOA_BOOT, S_WOA_READY, S_WOA_PENDING_WINPE, S_WOA_MISSING, S_COUNT
+    S_HOST_BUSY_NOTE, S_WOA_BOOT, S_WOA_READY, S_WOA_PENDING_WINPE, S_WOA_MISSING,
+    S_WOA_TITLE, S_WOA_SUB, S_WOA_NO_PC, S_WOA_MODE_LBL,
+    S_WOA_M_DIRECT, S_WOA_M_WINPE, S_WOA_M_BOTH,
+    S_WOA_D_DIRECT, S_WOA_D_WINPE, S_WOA_D_BOTH,
+    S_WOA_URL_LBL, S_WOA_URL_HINT, S_WOA_START, S_WOA_DEPLOYING, S_WOA_DONE,
+    S_WOA_NEED_WINPE, S_WOA_BAD_URL, S_COUNT
 };
 
 static const char *const STR[S_COUNT][2] = {
@@ -170,6 +175,30 @@ static const char *const STR[S_COUNT][2] = {
     [S_WOA_READY] = { "已就绪", "Ready" },
     [S_WOA_PENDING_WINPE] = { "UEFI 就绪 · 待 WinPE 装系统", "UEFI ready · WinPE pending" },
     [S_WOA_MISSING] = { "缺 WoA UEFI", "Missing WoA UEFI" },
+    [S_WOA_TITLE] = { "部署 Windows（免 U 盘）", "Deploy Windows (Zero-USB)" },
+    [S_WOA_SUB] = { "同一 Wi‑Fi 下运行 serve-lan，自动发现电脑并校验 SHA‑256。",
+                    "Run serve-lan on the same Wi-Fi to auto-discover your PC and verify SHA-256." },
+    [S_WOA_NO_PC] = { "未发现局域网电脑，请确认电脑已运行 serve-lan 或在右侧手动输入地址。",
+                      "No LAN PC found. Start serve-lan on your PC or enter the URL manually." },
+    [S_WOA_MODE_LBL] = { "部署模式", "Deployment mode" },
+    [S_WOA_M_DIRECT] = { "直灌（免PE）", "Direct (no PE)" },
+    [S_WOA_M_WINPE] = { "内置 WinPE", "Internal WinPE" },
+    [S_WOA_M_BOTH] = { "双模式", "Both modes" },
+    [S_WOA_D_DIRECT] = { "直接格式化 windows NTFS、解包 install.esd 并生成 UEFI BCD，重启即可安装驱动。",
+                         "Format windows NTFS, apply install.esd and write UEFI BCD directly." },
+    [S_WOA_D_WINPE] = { "把 ARM64 WinPE 与驱动写入内置 winpe FAT32 分区，免 U 盘进 WinPE 装系统。",
+                        "Stage ARM64 WinPE and drivers to the internal FAT32 winpe partition." },
+    [S_WOA_D_BOTH] = { "先直灌 Windows，再额外写入内置 WinPE 救援分区，双重保障。",
+                       "Direct-apply Windows and also stage the internal WinPE fallback partition." },
+    [S_WOA_URL_LBL] = { "电脑地址（serve-lan）", "PC URL (serve-lan)" },
+    [S_WOA_URL_HINT] = { "http://192.168.1.10:18080", "http://192.168.1.10:18080" },
+    [S_WOA_START] = { "开始部署 Windows", "Start Windows deployment" },
+    [S_WOA_DEPLOYING] = { "正在部署 Windows", "Deploying Windows" },
+    [S_WOA_DONE] = { "Windows 部署完成", "Windows deployment complete" },
+    [S_WOA_NEED_WINPE] = { "当前分区表没有 winpe 分区，请选择“直灌（免PE）”。",
+                           "No winpe partition on this disk. Select \"Direct (no PE)\"." },
+    [S_WOA_BAD_URL] = { "请输入有效的 http:// 或 https:// 地址。",
+                        "Enter a valid http:// or https:// URL." },
 };
 
 struct name { const char *id, *zh, *en; };
@@ -194,12 +223,15 @@ static const struct name STEP_NAMES[] = {
     { NULL, NULL, NULL },
 };
 static const struct name MODE_NAMES[] = {
-    { "update", "更新到 %s", "Update to %s" }, { "reinstall-macos", "重装 macOS", "Reinstall macOS" },
+    { "update", "更新到 %s", "Update to %s" },
+    { "deploy-windows", "部署 Windows（免 U 盘）", "Deploy Windows (Zero-USB)" },
+    { "reinstall-macos", "重装 macOS", "Reinstall macOS" },
     { "install", "全新安装", "Clean install" }, { "restore-android", "恢复 Android", "Restore Android" },
     { NULL, NULL, NULL },
 };
 static const struct name MODE_NOTES[] = {
     { "update", "数据全部保留，只换启动文件和内核", "Keeps all data; replaces the boot files and kernel" },
+    { "deploy-windows", "经 Wi‑Fi 从电脑免 U 盘直灌或写入内置 WinPE", "Zero-USB direct apply or internal WinPE over Wi-Fi" },
     { "reinstall-macos", "清空 macOS，Android、Ubuntu 和 Windows 不动", "Erases macOS; Android, Ubuntu, and Windows stay" },
     { "install", "重新选择布局，清空全部数据，包括 Android、Ubuntu 和 Windows", "Choose a layout again; erases everything, Android, Ubuntu, and Windows too" },
     { "restore-android", "移除 macOS，回到原厂 Android 布局", "Removes macOS and returns to the stock Android layout" },
@@ -373,6 +405,7 @@ static int shares, resizable, resizing;
 static int entered, entry, entry_whole;
 #define FIELD_MAX 128
 static char sel_ssid[128], tried_ssid[128], psk[FIELD_MAX], proxy[FIELD_MAX];
+static char woa_url[FIELD_MAX], woa_scheme[24] = "direct-apply";
 static int psk_shown, kb_mode, typing_proxy;
 static lv_obj_t *ta, *proxy_ta, *kb, *focused_field;
 static lv_obj_t *username, *password, *repeat_password;
@@ -436,7 +469,8 @@ static void device_row(lv_obj_t *card, const char *label, const char *value, uin
     lv_obj_t *row = box(card, 0, 0, 1112, 128, -1, -1, 0, 0);
     lv_obj_t *l = text(row, label, F44, C_MUTED, 0);
     lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
-    l = text(row, value, F52, color, 0);
+    int vf = (strlen(value) > 26) ? F36 : F52;
+    l = text(row, value, vf, color, 0);
     lv_obj_align(l, LV_ALIGN_RIGHT_MID, 0, 0);
 }
 
@@ -527,21 +561,26 @@ static void build_welcome(const cJSON *m)
         snprintf(a, sizeof a, T(S_THIS_RELEASE), version, macos);
         text(left, a, F44, C_MUTED, 0);
         box(left, 0, 0, 1, 40, -1, -1, 0, 0);
+        int n_modes = cJSON_GetArraySize(modes);
+        int card_h = n_modes >= 5 ? 156 : 190;
+        int title_y = n_modes >= 5 ? 18 : 22;
+        int note_y = n_modes >= 5 ? 92 : 112;
+        int title_font = n_modes >= 5 ? F52 : F64;
         const cJSON *it;
         cJSON_ArrayForEach(it, modes) {
             if (!cJSON_IsString(it))
                 continue;
-            lv_obj_t *card = box(left, 0, 0, 1500, 190, C_IDLE, C_BDR, 2, 24);
+            lv_obj_t *card = box(left, 0, 0, 1500, card_h, C_IDLE, C_BDR, 2, 24);
             lv_obj_set_clickable(card, true);
             lv_obj_set_style_bg_color(card, lv_color_hex(C_SEL), LV_STATE_PRESSED);
             lv_obj_set_style_border_color(card, lv_color_hex(C_BDR_SEL), LV_STATE_PRESSED);
             lv_obj_add_event_cb(card, on_mode, LV_EVENT_CLICKED, it->valuestring);
             snprintf(a, sizeof a, name_of(MODE_NAMES, it->valuestring), version);
-            lv_obj_t *l = text(card, a, F64, C_FG, 0);
-            lv_obj_set_pos(l, 56, 22);
+            lv_obj_t *l = text(card, a, title_font, C_FG, 0);
+            lv_obj_set_pos(l, 56, title_y);
             const char *change = strcmp(it->valuestring, "update") ? NULL : change_text(m, b, sizeof b);
             l = text(card, change ? change : name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, 0);
-            lv_obj_set_pos(l, 56, 112);
+            lv_obj_set_pos(l, 56, note_y);
         }
         box(left, 0, 0, 1, 12, -1, -1, 0, 0);
         lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 32);
@@ -1238,6 +1277,131 @@ static void keyboard(void)
     kb = keys(KB_MAP[kb_mode], KB_CTRL[kb_mode], M, 1250, W - 2 * M, 960, on_key);
 }
 
+static void on_woa_server(lv_event_t *e)
+{
+    const char *url = lv_event_get_user_data(e);
+    if (url && url[0])
+        snprintf(woa_url, sizeof woa_url, "%s", url);
+    redraw();
+}
+
+static void on_woa_scheme(lv_event_t *e)
+{
+    const char *sc = lv_event_get_user_data(e);
+    if (sc && sc[0])
+        snprintf(woa_scheme, sizeof woa_scheme, "%s", sc);
+    redraw();
+}
+
+static void on_woa_start(lv_event_t *e)
+{
+    (void)e;
+    send_action("woa_deploy_start", "scheme", woa_scheme, "url", woa_url);
+}
+
+static void build_woa_deploy(const cJSON *m)
+{
+    const char *error = jstr(m, "error");
+    int has_winpe = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "has_winpe"));
+
+    lv_obj_t *l = text(root, T(S_WOA_TITLE), F64, C_FG, 0);
+    lv_obj_set_pos(l, M, 212);
+    l = text(root, T(S_WOA_SUB), F44, C_MUTED, 1480);
+    lv_obj_set_pos(l, M, 326);
+    lv_obj_t *scan = button(root, 250, 120, T(S_SCAN), 0, on_action, "woa_scan");
+    lv_obj_set_pos(scan, M + 1500 - 250, 200);
+    lv_obj_t *bk = button(root, 250, 120, T(S_BACK), 0, on_action, "back");
+    lv_obj_align_to(bk, scan, LV_ALIGN_OUT_LEFT_MID, -20, 0);
+
+    lv_obj_t *list = box(root, M, 450, 1500, 760, C_IDLE, C_BDR, 2, 28);
+    lv_obj_set_scrollable(list, true);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_style_pad_all(list, 16, 0);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, 12, 0);
+    const cJSON *servers = cJSON_GetObjectItemCaseSensitive(m, "servers"), *srv;
+    if (cJSON_GetArraySize(servers) == 0) {
+        lv_obj_t *empty = text(list, T(S_WOA_NO_PC), F44, C_MUTED, 1380);
+        lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(empty);
+    }
+    cJSON_ArrayForEach(srv, servers) {
+        const char *url = jstr(srv, "url");
+        const char *host = jstr(srv, "host");
+        if (!url)
+            continue;
+        int sel = !strcmp(url, woa_url);
+        lv_obj_t *row = box(list, 0, 0, 1464, 150, sel ? C_SEL : -1, sel ? C_BDR_SEL : C_BDR, sel ? 3 : 2, 20);
+        lv_obj_set_clickable(row, true);
+        lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(row, on_woa_server, LV_EVENT_CLICKED, (void *)url);
+        l = text(row, host && host[0] ? host : url, F52, C_FG, 0);
+        lv_obj_set_pos(l, 40, 20);
+        char info[192];
+        int files = (int)jnum(srv, "files", 0);
+        int has_esd = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(srv, "has_esd"));
+        int has_pe = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(srv, "has_winpe"));
+        snprintf(info, sizeof info, "%s  ·  %d files%s%s", url, files,
+                 has_esd ? " · ESD" : "", has_pe ? " · WinPE" : "");
+        l = text(row, info, F36, C_MUTED, 1380);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_pos(l, 40, 88);
+    }
+
+    int rx = 1820, rw = W - M - rx;
+    l = text(root, T(S_WOA_MODE_LBL), F44, C_MUTED, 0);
+    lv_obj_set_pos(l, rx, 200);
+
+    static const struct { const char *id; int label; int desc; } SCHEMES[3] = {
+        { "direct-apply", S_WOA_M_DIRECT, S_WOA_D_DIRECT },
+        { "stage-winpe",  S_WOA_M_WINPE,  S_WOA_D_WINPE },
+        { "install-both", S_WOA_M_BOTH,   S_WOA_D_BOTH },
+    };
+    int cur_desc = S_WOA_D_DIRECT;
+    for (int i = 0; i < 3; i++) {
+        int sel = !strcmp(woa_scheme, SCHEMES[i].id);
+        int needs_pe = strcmp(SCHEMES[i].id, "direct-apply") != 0;
+        if (sel)
+            cur_desc = SCHEMES[i].desc;
+        lv_obj_t *btn = box(root, rx + i * (440 + 26), 268, 440, 128, sel ? C_SEL : C_IDLE,
+                            sel ? C_BDR_SEL : C_BDR, sel ? 4 : 2, 24);
+        lv_obj_set_clickable(btn, true);
+        if (needs_pe && !has_winpe)
+            lv_obj_set_style_opa(btn, LV_OPA_50, 0);
+        lv_obj_add_event_cb(btn, on_woa_scheme, LV_EVENT_CLICKED, (void *)SCHEMES[i].id);
+        lv_obj_center(text(btn, T(SCHEMES[i].label), F44, sel ? C_FG : C_MUTED, 0));
+    }
+    l = text(root, T(cur_desc), F44, C_MUTED, rw);
+    lv_obj_set_pos(l, rx, 418);
+
+    l = text(root, T(S_WOA_URL_LBL), F44, C_MUTED, 0);
+    lv_obj_set_pos(l, rx, 560);
+    ta = field(rx, 630, rw, woa_url, 1);
+    lv_textarea_set_placeholder_text(ta, T(S_WOA_URL_HINT));
+
+    int need_pe_err = strcmp(woa_scheme, "direct-apply") != 0 && !has_winpe;
+    lv_obj_t *go = button(root, rw, 150, T(S_WOA_START), 1, on_woa_start, NULL);
+    lv_obj_set_pos(go, rx, 816);
+    if (need_pe_err) {
+        lv_obj_set_clickable(go, false);
+        lv_obj_set_style_bg_opa(go, LV_OPA_40, 0);
+    }
+    const char *msg = "";
+    if (error && !strcmp(error, "need_winpe"))
+        msg = T(S_WOA_NEED_WINPE);
+    else if (error && !strcmp(error, "bad_url"))
+        msg = T(S_WOA_BAD_URL);
+    else if (error && error[0])
+        msg = error;
+    else if (need_pe_err)
+        msg = T(S_WOA_NEED_WINPE);
+    l = text(root, msg, F44, C_AMBER, rw);
+    lv_obj_set_pos(l, rx, 1005);
+
+    keyboard();
+}
+
 static void on_account(lv_event_t *e)
 {
     cJSON *m = cJSON_CreateObject();
@@ -1388,8 +1552,8 @@ static void build_confirm(const cJSON *m)
     if (reserves_linux(m))
         text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
     if (reserves_windows(m))
-        text(card, lang ? "Windows partition is left empty for onepluspad-2pro-woa (INSTALL_WIN11.cmd)."
-                        : "已预留空 Windows 分区，后续使用 onepluspad-2pro-woa 的 INSTALL_WIN11.cmd 安装。",
+        text(card, lang ? "Windows partition is reserved. After reboot, choose \"Deploy Windows (Zero-USB)\" in the installer (or run erhai-woa-deploy)."
+                        : "已预留空 Windows 分区；完成重启后，可在安装器选择“部署 Windows（免 U 盘）”或运行 erhai-woa-deploy。",
              F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));
     text(card, a, F44, C_MUTED, 0);
@@ -1492,6 +1656,7 @@ static void update_progress(const cJSON *m)
 static void build_progress(const cJSON *m)
 {
     int title = mode_is(m, "restore-android") ? S_RESTORING :
+                mode_is(m, "deploy-windows") ? S_WOA_DEPLOYING :
                 (mode_is(m, "update") || mode_is(m, "update-installer")) ? S_UPDATING : S_INSTALLING;
     lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 24);
     lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
@@ -1548,13 +1713,14 @@ static void build_done(const cJSON *m)
     char a[128];
     int restored = mode_is(m, "restore-android");
     int installer = mode_is(m, "update-installer");
+    int woa = mode_is(m, "deploy-windows");
     lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
     lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_center(col);
     lv_obj_t *c = box(col, 0, 0, 200, 200, C_FG, -1, 0, 100);
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
-    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : S_DONE), F128, C_FG, 0);
+    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : woa ? S_WOA_DONE : S_DONE), F128, C_FG, 0);
     if (installer) {
         lv_obj_t *l = text(col, T(S_INSTALLER_REBOOT_NOTE), F52, C_MUTED, 2400);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
@@ -1568,8 +1734,8 @@ static void build_done(const cJSON *m)
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     if (reserves_windows(m)) {
-        lv_obj_t *lw = text(col, lang ? "Windows partition reserved for onepluspad-2pro-woa INSTALL_WIN11.cmd."
-                                      : "已预留 Windows 分区，供 onepluspad-2pro-woa INSTALL_WIN11.cmd 安装。",
+        lv_obj_t *lw = text(col, lang ? "Windows partition reserved. Open \"Deploy Windows (Zero-USB)\" in the installer after setup."
+                                      : "已预留 Windows 分区；完成后可直接在安装器选择“部署 Windows（免 U 盘）”。",
                             F44, C_MUTED, 2400);
         lv_obj_set_style_text_align(lw, LV_TEXT_ALIGN_CENTER, 0);
     }
@@ -1580,7 +1746,7 @@ static void build_done(const cJSON *m)
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
-    done_reboot = button(col, 720, 150, T(slot_b || installer ? S_REBOOT_MENU : restored ? S_REBOOT_ANDROID : S_REBOOT),
+    done_reboot = button(col, 720, 150, T(slot_b || installer || woa ? S_REBOOT_MENU : restored ? S_REBOOT_ANDROID : S_REBOOT),
                          1, on_reboot, NULL);
 }
 
@@ -1653,6 +1819,8 @@ static void draw(const cJSON *m, int entering)
         build_account(m);
     else if (!strcmp(s, "wifi"))
         build_wifi(m);
+    else if (!strcmp(s, "woa_deploy"))
+        build_woa_deploy(m);
     else if (!strcmp(s, "confirm"))
         build_confirm(m);
     else if (!strcmp(s, "progress"))
@@ -1696,8 +1864,23 @@ void ui_show(cJSON *m)
         select_layout(m, jstr(m, "selected") ? jstr(m, "selected") : "");
         snprintf(sel_region, sizeof sel_region, "%s", jstr(m, "region") ? jstr(m, "region") : "");
     }
+    if (!strcmp(s, "woa_deploy")) {
+        const char *u = jstr(m, "url");
+        if (u && u[0] && !woa_url[0])
+            snprintf(woa_url, sizeof woa_url, "%s", u);
+        if (!woa_url[0]) {
+            const cJSON *srvs = cJSON_GetObjectItemCaseSensitive(m, "servers");
+            const cJSON *first = cJSON_GetArrayItem(srvs, 0);
+            const char *fu = jstr(first, "url");
+            if (fu && fu[0])
+                snprintf(woa_url, sizeof woa_url, "%s", fu);
+        }
+        const char *sc = jstr(m, "scheme");
+        if (sc && sc[0])
+            snprintf(woa_scheme, sizeof woa_scheme, "%s", sc);
+    }
     if (entering) {
-        if (!strcmp(s, "wifi") || !strcmp(s, "account")) {
+        if (!strcmp(s, "wifi") || !strcmp(s, "account") || !strcmp(s, "woa_deploy")) {
             kb_mode = KB_LOWER;
             psk_shown = 0;
             typing_proxy = 0;

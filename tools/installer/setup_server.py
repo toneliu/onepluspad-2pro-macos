@@ -34,6 +34,7 @@ STEPS = {
     'update': ('check', 'download', 'boot'),
     'new-macos': ('check', 'download', 'assemble', 'boot'),   # an update whose macOS is not the installed one
     'update-installer': ('check', 'download'),
+    'deploy-windows': ('check', 'download', 'assemble', 'boot'),
     'restore-android': ('check', 'boot', 'partition'),
 }
 # Nominal sizes and rates until the steps report their own: the progress bar weighs each step by its bytes.
@@ -354,6 +355,8 @@ class Server(tablet.Events):
     def download_bytes(self):
         if self.mode in ('check-update', 'update-installer'):
             return INSTALLER_DOWNLOAD_BYTES
+        if self.mode == 'deploy-windows':
+            return 3 * GIB
         if self.mode == 'update' and not self.change:
             return self.probe.assembly()['update_bytes']() + (0 if self.esp.get('environment') else INSTALLER_DOWNLOAD_BYTES)
         return NOMINAL_BYTES['download']
@@ -416,7 +419,59 @@ class Server(tablet.Events):
         if self.mode == 'check-update':
             self.check_for_update()
             return
+        if self.mode == 'deploy-windows':
+            self.send(self.woa_deploy_screen(scan=True))
+            return
         self.send(self.confirm())
+
+    def _woa_mod(self):
+        woa_dir = str(Path(__file__).resolve().parents[1] / 'woa-deploy')
+        if woa_dir not in sys.path:
+            sys.path.insert(0, woa_dir)
+        import woa_zero_usb
+        return woa_zero_usb
+
+    def _has_winpe_part(self):
+        table = getattr(self.probe, 'table', None)
+        return bool(table and any(p.name == 'winpe' for p in table.parts))
+
+    def woa_deploy_screen(self, scan=False, scheme='direct-apply', url=None, error=None):
+        servers = []
+        if scan:
+            try:
+                servers = self._woa_mod().discover_lan_servers(timeout=1.2)
+            except Exception as err:
+                self.report(f'WoA LAN discovery failed: {err}')
+        else:
+            prev = self.current() if self.current() and self.current().get('screen') == 'woa_deploy' else {}
+            servers = prev.get('servers', [])
+        return dict(screen='woa_deploy', servers=servers, has_winpe=self._has_winpe_part(),
+                    scheme=scheme, url=url or (servers[0]['url'] if servers else ''), error=error)
+
+    def run_woa_deploy(self, scheme, url):
+        self.progress = self.new_progress()
+        self.show_progress()
+        try:
+            self.step('check')
+            self.progress.update('check', NOMINAL_BYTES['check'], NOMINAL_BYTES['check'])
+            self.step('download')
+            cmd = ['/bin/erhai-woa-deploy', scheme, '--auto-gpt', '--source', url]
+            self.report('WOA EXEC ' + ' '.join(cmd))
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in proc.stdout or ():
+                self.report('WOA ' + line.rstrip())
+            rc = proc.wait()
+            if rc != 0:
+                raise RuntimeError(f'erhai-woa-deploy exited with code {rc}')
+            self.step('assemble')
+            self.step('boot')
+        except Exception as error:
+            self.fail(self.active_step(), error)
+            return
+        self.progress.finish()
+        self.show_progress()
+        self.flush_log()
+        self.send(dict(screen='done', mode='deploy-windows', reboot_in=0, reserved=[], note=None))
 
     def use_proxy(self, url):
         """Requests of this process and of the programs it starts go through URL, or straight out when it is None."""
@@ -628,6 +683,8 @@ class Server(tablet.Events):
                 self.change = self.probe.new_macos()
                 self.layout = self.probe.installed_layout()
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
+            elif self.mode == 'deploy-windows':
+                self.send(self.woa_deploy_screen(scan=True) if self.online() else self.wifi(networks=self.scan()))
             else:
                 self.send(self.confirm())
         elif kind == 'layout' and screen == 'layouts':
@@ -651,6 +708,22 @@ class Server(tablet.Events):
             self.send(self.wifi(networks=self.scan()))
         elif kind == 'wifi_connect':
             self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
+        elif kind == 'woa_scan' and screen == 'woa_deploy':
+            self.send(self.woa_deploy_screen(scan=True))
+        elif kind == 'woa_deploy_start' and screen == 'woa_deploy':
+            scheme = action.get('scheme', 'direct-apply')
+            url = (action.get('url') or '').strip()
+            if scheme not in ('direct-apply', 'stage-winpe', 'install-both'):
+                scheme = 'direct-apply'
+            if scheme != 'direct-apply' and not self._has_winpe_part():
+                self.send(self.woa_deploy_screen(scan=False, scheme=scheme, url=url, error='need_winpe'))
+                return
+            if not (url.startswith('http://') or url.startswith('https://')):
+                self.send(self.woa_deploy_screen(scan=False, scheme=scheme, url=url, error='bad_url'))
+                return
+            self.network_change.clear()
+            self.worker = threading.Thread(target=self.run_woa_deploy, args=(scheme, url), daemon=True)
+            self.worker.start()
         elif kind == 'confirm' and screen == 'confirm':
             self.network_change.clear()
             self.worker = threading.Thread(target=self.run, daemon=True)
@@ -668,6 +741,10 @@ class Server(tablet.Events):
         """From an error, the screen before it; elsewhere, the screen before this one."""
         if not self.history:
             self.start()
+            return
+        if self.history and self.history[-1]['screen'] == 'woa_deploy' and self.progress is not None:
+            self.progress = None
+            self.resend()
             return
         if self.history and self.history[-1]['screen'] in ('confirm',) and self.progress is not None:
             self.progress = None

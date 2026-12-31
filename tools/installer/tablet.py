@@ -467,12 +467,14 @@ class TabletInstaller(main.Installer):
         found = []
         if installed and esp.get('version') and esp.get('identity'):
             found.append('update')
+        state = esp.get('state')
+        if installed and not state and ('windows' in LAYOUT_SYSTEMS.get(installed, ()) or (self.existing and 'windows' in self.existing)):
+            found.append('deploy-windows')
         if installed and esp.get('identity'):
             found.append('reinstall-macos')
         found.append('install')
         if esp.get('android'):
             found.append('restore-android')
-        state = esp.get('state')
         if state and state.get('mode') in MODES:
             # An installation that stopped part way: its own mode carries on from the ESP.
             found = [state['mode'], *(mode for mode in found if mode != state['mode'])]

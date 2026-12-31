@@ -56,6 +56,13 @@ class TestUi4OsInvariants(unittest.TestCase):
             self.assertGreaterEqual(int(m.group(1)), len(LAYOUTS))
         self.assertGreaterEqual(len(LAYOUTS), 7)
 
+    def test_windows_data_and_woa_status_ui(self):
+        self.assertIn('"windows_data"', self.src)
+        self.assertIn('jstr(dev, "woa_status")', self.src)
+        self.assertIn('S_WOA_BOOT', self.src)
+        self.assertIn('S_WOA_PENDING_WINPE', self.src)
+        self.assertIn('Android、Ubuntu 和 Windows', self.src)
+
 
 if __name__ == '__main__':
     unittest.main()

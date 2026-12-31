@@ -45,7 +45,7 @@ enum {
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
     S_REBOOT_MENU, S_REBOOT_IN, S_REBOOTING, S_UNMARKED, S_SLOT_B, S_CHECK_UPDATE, S_CHECKING, S_UP_TO_DATE, S_CHECK_ERR,
     S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_POWERING_OFF, S_HOST_BUSY_TITLE,
-    S_HOST_BUSY_NOTE, S_COUNT
+    S_HOST_BUSY_NOTE, S_WOA_BOOT, S_WOA_READY, S_WOA_PENDING_WINPE, S_WOA_MISSING, S_COUNT
 };
 
 static const char *const STR[S_COUNT][2] = {
@@ -166,6 +166,10 @@ static const char *const STR[S_COUNT][2] = {
     [S_HOST_BUSY_TITLE] = { "电脑正在操作这台平板", "A computer is working on this tablet" },
     [S_HOST_BUSY_NOTE] = { "请在电脑上查看进度，完成前不要关机。",
                            "Follow progress on the computer. Do not power off until it finishes." },
+    [S_WOA_BOOT] = { "Windows 引导", "Windows boot" },
+    [S_WOA_READY] = { "已就绪", "Ready" },
+    [S_WOA_PENDING_WINPE] = { "UEFI 就绪 · 待 WinPE 装系统", "UEFI ready · WinPE pending" },
+    [S_WOA_MISSING] = { "缺 WoA UEFI", "Missing WoA UEFI" },
 };
 
 struct name { const char *id, *zh, *en; };
@@ -179,6 +183,7 @@ static const struct name DATA_NAMES[] = {
     { "android_system", "Android 系统", "The Android system" },
     { "macos_data", "macOS 的全部数据", "All macOS data" },
     { "linux_data", "Ubuntu 的全部数据", "All Ubuntu data" },
+    { "windows_data", "Windows 的全部数据", "All Windows data" },
     { "all", "这台平板上的全部数据", "Everything on this tablet" },
     { NULL, NULL, NULL },
 };
@@ -195,8 +200,8 @@ static const struct name MODE_NAMES[] = {
 };
 static const struct name MODE_NOTES[] = {
     { "update", "数据全部保留，只换启动文件和内核", "Keeps all data; replaces the boot files and kernel" },
-    { "reinstall-macos", "清空 macOS，Android 和 Ubuntu 不动", "Erases macOS; Android and Ubuntu stay" },
-    { "install", "重新选择布局，清空全部数据，包括 Android 和 Ubuntu", "Choose a layout again; erases everything, Android and Ubuntu too" },
+    { "reinstall-macos", "清空 macOS，Android、Ubuntu 和 Windows 不动", "Erases macOS; Android, Ubuntu, and Windows stay" },
+    { "install", "重新选择布局，清空全部数据，包括 Android、Ubuntu 和 Windows", "Choose a layout again; erases everything, Android, Ubuntu, and Windows too" },
     { "restore-android", "移除 macOS，回到原厂 Android 布局", "Removes macOS and returns to the stock Android layout" },
     { NULL, NULL, NULL },
 };
@@ -575,6 +580,20 @@ static void build_welcome(const cJSON *m)
     hline(card, 1112);
     battery_text(dev, a, sizeof a);
     device_row(card, T(S_BATTERY), a, C_FG);
+    const char *woa_st = jstr(dev, "woa_status");
+    if (woa_st && woa_st[0]) {
+        const char *woa_label = T(S_WOA_MISSING);
+        uint32_t woa_col = C_AMBER;
+        if (!strcmp(woa_st, "ready")) {
+            woa_label = T(S_WOA_READY);
+            woa_col = 0x82DAA4;
+        } else if (!strcmp(woa_st, "pending_winpe")) {
+            woa_label = T(S_WOA_PENDING_WINPE);
+            woa_col = C_AMBER;
+        }
+        hline(card, 1112);
+        device_row(card, T(S_WOA_BOOT), woa_label, woa_col);
+    }
 
     const cJSON *choices = cJSON_GetObjectItemCaseSensitive(boot, "systems");
     const char *current = jstr(boot, "default");

@@ -394,6 +394,12 @@ class TabletInstaller(main.Installer):
                             found[key] = None
                 found['identity'] = (root / main.identity.FILE).is_file()
                 found['environment'] = all((root / self.own_env()[1] / name).is_file() for name in ENV)
+                found['woa'] = {
+                    'chainload': (root / 'EFI/UniXNU/WoaChainload.efi').is_file(),
+                    'uefi': (root / 'EFI/Erhai/erhai-woa-uefi.img').is_file()
+                            or (root / 'EFI/Erhai/woa-uefi.fd').is_file(),
+                    'bootmgfw': (root / 'EFI/Microsoft/Boot/bootmgfw.efi').is_file(),
+                }
                 try:
                     menu = (root / main.MENU).read_text()
                     found['debug'] = main.menu_config.debug_channel(menu)
@@ -411,7 +417,7 @@ class TabletInstaller(main.Installer):
     def boot_choices(self, esp, systems):
         # The menu checks boot files too: a Linux partition alone can still be empty.
         # boot/stage0/handoff.h: STAGE0_OS_* bits in a big-endian FDT cell.
-        bits = {'android': 1 << 1, 'macos': 1 << 2, 'linux': 1 << 3}
+        bits = {'android': 1 << 1, 'macos': 1 << 2, 'linux': 1 << 3, 'windows': 1 << 6}
         try:
             raw = self.path('/proc/device-tree/chosen/erhai,installed-os').read_bytes()
         except OSError:
@@ -419,7 +425,7 @@ class TabletInstaller(main.Installer):
         if len(raw) != 4:
             return None
         mask = int.from_bytes(raw, 'big')
-        choices = [s for s in esp.get('systems', ()) if s in systems and mask & bits[s]]
+        choices = [s for s in esp.get('systems', ()) if s in systems and mask & bits.get(s, 0)]
         if len(choices) > 1:
             # BootHandoff.h: boot_filter_installed_indices selects the first remaining entry.
             return dict(systems=choices, default=esp['default'] if esp['default'] in choices else choices[0])

@@ -260,6 +260,15 @@ class Server(tablet.Events):
         device = dict(model=probe.model['name'].upper(), ram_gb=round(ram / 1e9 / 4) * 4,
                       disk_gb=min((128, 256, 512, 1024), key=lambda size: abs(size * 1e9 - disk)), battery=battery,
                       charging=charging, systems=systems)
+        woa = self.esp.get('woa') if isinstance(self.esp, dict) else None
+        if 'windows' in systems or (isinstance(woa, dict) and any(woa.values())):
+            woa = woa or {}
+            if woa.get('chainload') and woa.get('uefi') and woa.get('bootmgfw'):
+                device['woa_status'] = 'ready'
+            elif woa.get('chainload') and woa.get('uefi'):
+                device['woa_status'] = 'pending_winpe'
+            else:
+                device['woa_status'] = 'missing_uefi'
         installed = dict(version=version, layout=layout, finished=not self.stopped) if layout else None
         if installed and not self.stopped:
             installed['boot'] = probe.boot_choices(self.esp, systems)

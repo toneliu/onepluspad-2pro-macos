@@ -19,6 +19,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.error
@@ -372,6 +373,203 @@ def cmd_prepare_usb(args: argparse.Namespace) -> int:
     return 0
 
 
+FAT32_MAX_FILE_BYTES = (1 << 32) - 1
+
+
+def check_pe32_arm64(path: Path) -> dict:
+    """Validate that PATH is a PE32+ ARM64 (0xaa64) EFI binary."""
+    if not path.is_file():
+        return {'exists': False, 'ok': False, 'reason': 'missing'}
+    raw = path.read_bytes()
+    if len(raw) < 0x40 or raw[:2] != b'MZ':
+        return {'exists': True, 'ok': False, 'reason': 'missing MZ header'}
+    pe_off = struct.unpack_from('<I', raw, 0x3C)[0]
+    if pe_off + 24 + 70 > len(raw):
+        return {'exists': True, 'ok': False, 'reason': 'truncated PE header'}
+    sig = raw[pe_off:pe_off + 4]
+    machine = struct.unpack_from('<H', raw, pe_off + 4)[0]
+    opt_magic = struct.unpack_from('<H', raw, pe_off + 24)[0]
+    subsystem = struct.unpack_from('<H', raw, pe_off + 24 + 68)[0]
+    ok = (sig == b'PE\x00\x00' and machine == 0xAA64 and opt_magic == 0x020B)
+    return {
+        'exists': True,
+        'ok': ok,
+        'machine': hex(machine),
+        'pe_magic': hex(opt_magic),
+        'subsystem': subsystem,
+        'size_bytes': len(raw),
+    }
+
+
+def extract_iso_winpe(iso_path: Path, out_dir: Path) -> dict:
+    """Extract ARM64 UEFI WinPE boot structure (efi/, boot/, sources/boot.wim) from an ISO."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets = ['efi', 'boot', 'sources/boot.wim', 'EFI', 'BOOT', 'SOURCES/BOOT.WIM']
+    tool = None
+    if shutil.which('7z'):
+        tool = '7z'
+        proc = subprocess.run(
+            ['7z', 'x', '-y', f'-o{out_dir}', str(iso_path), *targets],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f'7z extract failed (rc={proc.returncode}): {proc.stdout[-800:]}')
+    elif shutil.which('bsdtar'):
+        tool = 'bsdtar'
+        proc = subprocess.run(
+            ['bsdtar', '-xf', str(iso_path), '-C', str(out_dir), 'efi', 'boot', 'sources/boot.wim'],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f'bsdtar extract failed (rc={proc.returncode}): {proc.stdout[-800:]}')
+    else:
+        raise RuntimeError('Neither 7z nor bsdtar is available to extract WinPE files from ISO')
+
+    def find_ci(rel: str) -> Path | None:
+        cur = out_dir
+        for part in rel.split('/'):
+            if not cur.is_dir():
+                return None
+            hit = next((c for c in cur.iterdir() if c.name.lower() == part.lower()), None)
+            if hit is None:
+                return None
+            cur = hit
+        return cur if cur.is_file() else None
+
+    bootaa64 = find_ci('efi/boot/bootaa64.efi')
+    bcd = find_ci('efi/microsoft/boot/bcd')
+    boot_wim = find_ci('sources/boot.wim')
+    boot_sdi = find_ci('boot/boot.sdi')
+    return {
+        'extractor': tool,
+        'bootaa64': str(bootaa64.relative_to(out_dir)) if bootaa64 else None,
+        'bootaa64_pe': check_pe32_arm64(bootaa64) if bootaa64 else {'exists': False, 'ok': False},
+        'bcd': str(bcd.relative_to(out_dir)) if bcd else None,
+        'boot_wim': str(boot_wim.relative_to(out_dir)) if boot_wim else None,
+        'boot_sdi': str(boot_sdi.relative_to(out_dir)) if boot_sdi else None,
+    }
+
+
+def scan_fat32_limits(out_dir: Path) -> tuple[bool, list[dict]]:
+    oversized = []
+    for p in sorted(out_dir.rglob('*')):
+        if p.is_file():
+            sz = p.stat().st_size
+            if sz > FAT32_MAX_FILE_BYTES:
+                oversized.append({'rel': p.relative_to(out_dir).as_posix(), 'size_bytes': sz})
+    return len(oversized) == 0, oversized
+
+
+def write_usb_readme(out_dir: Path, image_name: str, fat32_ok: bool) -> Path:
+    fat_note = (
+        'All staged files are < 4 GiB: you can copy everything straight onto a single FAT32 USB drive.'
+        if fat32_ok else
+        'WARNING: At least one file exceeds 4 GiB. Split install.wim with wimlib-imagex or use a dual-partition USB (FAT32 boot + NTFS data).'
+    )
+    text = f"""OPPO Pad 4 Pro (OPD2409) / OnePlus Pad 2 Pro (OPD2413) — Ready-to-Copy ARM64 WinPE USB Bundle
+hardware_tested=false
+
+SAFETY RULES:
+- NEVER run `fastboot flash` on any partition. Only use `fastboot boot installer.img`.
+- Always back up main/backup GPT + boot_a + init_boot_a + vendor_boot_a + abl_a + abl_b first.
+- In WinPE, ALWAYS run `diskpart` -> `list disk` / `list part` to confirm the exact `windows`
+  NTFS partition number and size BEFORE running INSTALL_WIN11.cmd. Never copy partition numbers!
+
+FAT32 COMPATIBILITY:
+- {fat_note}
+
+3-STEP USB CREATION:
+1. Format a USB flash drive (>= 8 GiB, recommended >= 16 GiB) as GPT + FAT32.
+2. Copy ALL contents of this directory directly to the root of the FAT32 USB drive.
+   Verify `EFI/BOOT/BOOTAA64.EFI`, `sources/boot.wim`, `ErhaiPack/`, and `{image_name}` sit at root.
+3. Boot the tablet into UniXNU menu -> tap Windows -> WoaChainload.efi enters WoA UEFI ->
+   boot from the USB drive (EFI/BOOT/BOOTAA64.EFI) into ARM64 WinPE (or Windows Setup).
+   Verify your tablet's live GPT partition layout (`diskpart` -> `list disk` / `list part`),
+   confirm the exact `windows` NTFS partition (do NOT copy partition numbers from guides!),
+   then apply the image and inject the 21-in-1 driver pack (example using WinPE):
+     dism /Apply-Image /ImageFile:X:\\sources\\install.wim /Index:1 /ApplyDir:W:\\
+       (or install.esd if your ISO uses ESD)
+     dism /Image:W:\\ /Add-Driver /Driver:X:\\ErhaiPack\\Erhai-WoA-Drivers-Standard\\Drivers /Recurse
+     bcdboot W:\\Windows /s S: /f UEFI
+   where X: = USB drive, W: = empty `windows` NTFS partition, S: = `macos_esp` FAT32 partition.
+   (If using a custom WinPE bundle with INSTALL_WIN11.cmd, verify target partition size before running it.)
+"""
+    p = out_dir / 'README-OPD2409-USB.txt'
+    p.write_text(text)
+    return p
+
+
+def cmd_build_winpe_usb(args: argparse.Namespace) -> int:
+    img_info = inspect_windows_image(args.image, compute_sha256=not args.dry_run)
+    if img_info['kind'] != 'iso9660':
+        raise SystemExit(f'build-winpe-usb requires an ISO9660 Windows 11 ARM64 image (got {img_info["kind"]})')
+    if img_info['arm64_warning']:
+        raise SystemExit(img_info['arm64_warning'])
+
+    drv_sha_want = None if args.allow_unverified_drivers else WOA_ASSETS['drivers']['sha256']
+    drv_sha_got = sha256_file(args.drivers_zip)
+    if drv_sha_want and drv_sha_got != drv_sha_want:
+        raise SystemExit(f'Drivers zip SHA-256 mismatch: got {drv_sha_got}, expected {drv_sha_want}')
+
+    uefi_sha_want = None if args.allow_unverified_uefi else WOA_ASSETS['uefi']['sha256']
+    uefi_sha_got = None
+    if args.uefi_zip:
+        uefi_sha_got = sha256_file(args.uefi_zip)
+        if uefi_sha_want and uefi_sha_got != uefi_sha_want:
+            raise SystemExit(f'UEFI zip SHA-256 mismatch: got {uefi_sha_got}, expected {uefi_sha_want}')
+
+    out_dir: Path = args.out
+    summary = {
+        'mode': 'dry-run' if args.dry_run else 'staged',
+        'out_dir': str(out_dir),
+        'image': img_info,
+        'drivers_zip_sha256': drv_sha_got,
+        'uefi_zip_sha256': uefi_sha_got,
+        'hardware_tested': False,
+    }
+    if args.dry_run:
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if out_dir.exists() and args.clean:
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    winpe = extract_iso_winpe(args.image, out_dir)
+    extracted = safe_extract_zip(args.drivers_zip, out_dir / 'ErhaiPack', expected_sha256=drv_sha_want)
+
+    dst_iso = out_dir / args.image.name
+    if not dst_iso.is_file() or dst_iso.stat().st_size != args.image.stat().st_size:
+        shutil.copy2(args.image, dst_iso)
+
+    sums = [f"{img_info['sha256']}  {dst_iso.name}"]
+    if winpe['bootaa64']:
+        sums.append(f"{sha256_file(out_dir / winpe['bootaa64'])}  {winpe['bootaa64']}")
+    if winpe['boot_wim']:
+        sums.append(f"{sha256_file(out_dir / winpe['boot_wim'])}  {winpe['boot_wim']}")
+
+    if args.uefi_zip:
+        uefi_out = out_dir / 'EFI/Erhai/erhai-woa-uefi.img'
+        uefi_img_sha, member = extract_uefi_from_zip(args.uefi_zip, uefi_out, expected_sha256=uefi_sha_want)
+        (out_dir / 'EFI/Erhai/erhai-woa-uefi.sha256').write_text(f'{uefi_img_sha}  erhai-woa-uefi.img\n')
+        summary['extracted_uefi'] = {'member': member, 'sha256': uefi_img_sha}
+        sums.append(f'{uefi_img_sha}  EFI/Erhai/erhai-woa-uefi.img')
+
+    fat32_ok, oversized = scan_fat32_limits(out_dir)
+    readme = write_usb_readme(out_dir, dst_iso.name, fat32_ok)
+    (out_dir / 'SHA256SUMS.txt').write_text('\n'.join(sums) + '\n')
+
+    summary.update({
+        'winpe': winpe,
+        'driver_files_extracted': len(extracted),
+        'fat32_compatible': fat32_ok,
+        'oversized_files': oversized,
+        'readme': str(readme),
+    })
+    print(json.dumps(summary, indent=2))
+    return 0 if winpe['bootaa64_pe'].get('ok') else 1
+
+
 def cmd_verify_esp(args: argparse.Namespace) -> int:
     report = verify_esp(args.esp)
     print(json.dumps(report, indent=2))
@@ -401,6 +599,17 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument('--allow-unverified-drivers', action='store_true')
     pu.add_argument('--allow-unverified-uefi', action='store_true')
     pu.set_defaults(func=cmd_prepare_usb)
+
+    pb = sub.add_parser('build-winpe-usb', help='Extract ARM64 WinPE from ISO and assemble ready-to-copy USB dir')
+    pb.add_argument('--image', type=Path, required=True)
+    pb.add_argument('--drivers-zip', type=Path, required=True)
+    pb.add_argument('--uefi-zip', type=Path, default=None)
+    pb.add_argument('--out', type=Path, required=True)
+    pb.add_argument('--clean', action='store_true')
+    pb.add_argument('--dry-run', action='store_true')
+    pb.add_argument('--allow-unverified-drivers', action='store_true')
+    pb.add_argument('--allow-unverified-uefi', action='store_true')
+    pb.set_defaults(func=cmd_build_winpe_usb)
 
     pv = sub.add_parser('verify-esp', help='Check mounted macos_esp for Windows chainload readiness')
     pv.add_argument('--esp', type=Path, required=True)

@@ -153,6 +153,8 @@ jobs:
         with:
           path: build/inputs
           key: erhai-installer-inputs-${{ hashFiles('pins/installer.lock.toml', 'pins/installer-ui.lock.toml', 'pins/kernel-build.lock.toml', 'pins/image-tools.lock.toml') }}
+          restore-keys: |
+            erhai-installer-inputs-
 
       - name: Check disk space and build Windows-enabled installer.img
         run: |

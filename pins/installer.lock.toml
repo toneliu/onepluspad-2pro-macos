@@ -391,35 +391,35 @@ sha256 = "e054f8bf2c8b3f1d82a1e87352c1cb6f62887aac22a88b55f7dd715567f74bfd"
 [[deb]]
 name = "libfuse3-3"
 version = "3.14.0-5build1"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/f/fuse3/libfuse3-3_3.14.0-5build1_arm64.deb"
+url = "https://launchpad.net/ubuntu/+archive/primary/+files/libfuse3-3_3.14.0-5build1_arm64.deb"
 filename = "libfuse3-3_3.14.0-5build1_arm64.deb"
 sha256 = "d84990ee2b8e6a079ed6f77d7e5fa1fe70e2462bcf9aecd43f4a65a9ae1486c9"
 
 [[deb]]
 name = "libntfs-3g89t64"
 version = "1:2022.10.3-1.2ubuntu3"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/n/ntfs-3g/libntfs-3g89t64_2022.10.3-1.2ubuntu3_arm64.deb"
+url = "https://launchpad.net/ubuntu/+archive/primary/+files/libntfs-3g89t64_2022.10.3-1.2ubuntu3_arm64.deb"
 filename = "libntfs-3g89t64_2022.10.3-1.2ubuntu3_arm64.deb"
 sha256 = "ed641b0c021b51d02e39e48865a0b6755a18959f4ea8d0d5af7aacb5c9caf048"
 
 [[deb]]
 name = "ntfs-3g"
 version = "1:2022.10.3-1.2ubuntu3"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/main/n/ntfs-3g/ntfs-3g_2022.10.3-1.2ubuntu3_arm64.deb"
+url = "https://launchpad.net/ubuntu/+archive/primary/+files/ntfs-3g_2022.10.3-1.2ubuntu3_arm64.deb"
 filename = "ntfs-3g_2022.10.3-1.2ubuntu3_arm64.deb"
 sha256 = "0f6099f2db376d10d853a750c9203970fcc7dbaf151dfc065790a8e6b594bd15"
 
 [[deb]]
 name = "libwim15t64"
 version = "1.14.4-1.1build2"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/w/wimlib/libwim15t64_1.14.4-1.1build2_arm64.deb"
+url = "https://launchpad.net/ubuntu/+archive/primary/+files/libwim15t64_1.14.4-1.1build2_arm64.deb"
 filename = "libwim15t64_1.14.4-1.1build2_arm64.deb"
 sha256 = "5a36a8b5bc25a5192dac59f545fbc05a702a693c6ae2804e461fdf84f67c1a74"
 
 [[deb]]
 name = "wimtools"
 version = "1.14.4-1.1build2"
-url = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/w/wimlib/wimtools_1.14.4-1.1build2_arm64.deb"
+url = "https://launchpad.net/ubuntu/+archive/primary/+files/wimtools_1.14.4-1.1build2_arm64.deb"
 filename = "wimtools_1.14.4-1.1build2_arm64.deb"
 sha256 = "f06a65db28e02bec24a5221b9b2a63a2bbb75cb99a597fe2e7f8fb88f8a45d30"
 

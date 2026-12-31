@@ -175,6 +175,7 @@ jobs:
           grep -q "opt/erhai/woa/UniXNU.efi" build/installer-out/initramfs.list
           grep -q "opt/erhai/ui/erhai-installer-ui" build/installer-out/initramfs.list
           grep -q "usr/bin/wimlib-imagex" build/installer-out/initramfs.list
+          grep -q "usr/lib/7zip/7zz" build/installer-out/initramfs.list
           grep -q "sbin/mkntfs" build/installer-out/initramfs.list
           grep -q "bin/ntfs-3g" build/installer-out/initramfs.list
           grep -q "bin/erhai-woa-deploy" build/installer-out/initramfs.list

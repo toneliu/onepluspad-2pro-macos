@@ -423,6 +423,13 @@ url = "https://launchpad.net/ubuntu/+archive/primary/+files/wimtools_1.14.4-1.1b
 filename = "wimtools_1.14.4-1.1build2_arm64.deb"
 sha256 = "f06a65db28e02bec24a5221b9b2a63a2bbb75cb99a597fe2e7f8fb88f8a45d30"
 
+[[deb]]
+name = "7zip-standalone"
+version = "23.01+dfsg-11"
+url = "https://launchpad.net/ubuntu/+archive/primary/+files/7zip-standalone_23.01+dfsg-11_arm64.deb"
+filename = "7zip-standalone_23.01+dfsg-11_arm64.deb"
+sha256 = "6cbe022f0a3f30cc7c3f71e2f7f1bb68264a8188751b72773f450f18da1bbc95"
+
 # Build-host (amd64) tools the build container lacks: bc generates the kernel's timeconst.h for its modules.
 [[tool]]
 name = "bc"

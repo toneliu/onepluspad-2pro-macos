@@ -69,6 +69,7 @@ class TestUi4OsInvariants(unittest.TestCase):
         self.assertIn('"woa_deploy"', self.src)
         self.assertIn('"woa_scan"', self.src)
         self.assertIn('"woa_deploy_start"', self.src)
+        self.assertIn('#define FIELD_MAX 256', self.src)
         self.assertIn('n_modes >= 5 ? 156 : 190', self.src)
         self.assertIn('部署 Windows（免 U 盘）', self.src)
         self.assertNotIn('INSTALL_WIN11.cmd', self.src)

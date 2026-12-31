@@ -176,10 +176,10 @@ static const char *const STR[S_COUNT][2] = {
     [S_WOA_PENDING_WINPE] = { "UEFI 就绪 · 待 WinPE 装系统", "UEFI ready · WinPE pending" },
     [S_WOA_MISSING] = { "缺 WoA UEFI", "Missing WoA UEFI" },
     [S_WOA_TITLE] = { "部署 Windows（免 U 盘）", "Deploy Windows (Zero-USB)" },
-    [S_WOA_SUB] = { "同一 Wi‑Fi 下运行 serve-lan，自动发现电脑并校验 SHA‑256。",
-                    "Run serve-lan on the same Wi-Fi to auto-discover your PC and verify SHA-256." },
-    [S_WOA_NO_PC] = { "未发现局域网电脑，请确认电脑已运行 serve-lan 或在右侧手动输入地址。",
-                      "No LAN PC found. Start serve-lan on your PC or enter the URL manually." },
+    [S_WOA_SUB] = { "支持在线直下 Tiny11（免电脑）或局域网 serve-lan，均校验 SHA‑256。",
+                    "Direct online Tiny11 (no PC) or LAN serve-lan, both SHA-256 verified." },
+    [S_WOA_NO_PC] = { "未发现局域网电脑；可选择在线预设，或在右侧手动输入 ISO / serve-lan 地址。",
+                      "No LAN PC found. Pick an online preset or enter an ISO / serve-lan URL on the right." },
     [S_WOA_MODE_LBL] = { "部署模式", "Deployment mode" },
     [S_WOA_M_DIRECT] = { "直灌（免PE）", "Direct (no PE)" },
     [S_WOA_M_WINPE] = { "内置 WinPE", "Internal WinPE" },
@@ -190,8 +190,9 @@ static const char *const STR[S_COUNT][2] = {
                         "Stage ARM64 WinPE and drivers to the internal FAT32 winpe partition." },
     [S_WOA_D_BOTH] = { "先直灌 Windows，再额外写入内置 WinPE 救援分区，双重保障。",
                        "Direct-apply Windows and also stage the internal WinPE fallback partition." },
-    [S_WOA_URL_LBL] = { "电脑地址（serve-lan）", "PC URL (serve-lan)" },
-    [S_WOA_URL_HINT] = { "http://192.168.1.10:18080", "http://192.168.1.10:18080" },
+    [S_WOA_URL_LBL] = { "镜像直链或电脑地址（ISO / ESD / serve-lan）", "Image URL or PC URL (ISO / ESD / serve-lan)" },
+    [S_WOA_URL_HINT] = { "https://.../win11_arm64.iso 或 http://192.168.1.10:18080",
+                         "https://.../win11_arm64.iso or http://192.168.1.10:18080" },
     [S_WOA_START] = { "开始部署 Windows", "Start Windows deployment" },
     [S_WOA_DEPLOYING] = { "正在部署 Windows", "Deploying Windows" },
     [S_WOA_DONE] = { "Windows 部署完成", "Windows deployment complete" },
@@ -403,7 +404,7 @@ static struct { const char *id; int gb, least; } share[4];
 static int shares, resizable, resizing;
 /* The system whose number the keys enter, the number, and whether the next key starts it anew. */
 static int entered, entry, entry_whole;
-#define FIELD_MAX 128
+#define FIELD_MAX 256
 static char sel_ssid[128], tried_ssid[128], psk[FIELD_MAX], proxy[FIELD_MAX];
 static char woa_url[FIELD_MAX], woa_scheme[24] = "direct-apply";
 static int psk_shown, kb_mode, typing_proxy;
@@ -1338,12 +1339,22 @@ static void build_woa_deploy(const cJSON *m)
         lv_obj_add_event_cb(row, on_woa_server, LV_EVENT_CLICKED, (void *)url);
         l = text(row, host && host[0] ? host : url, F52, C_FG, 0);
         lv_obj_set_pos(l, 40, 20);
-        char info[192];
+        char info[256];
         int files = (int)jnum(srv, "files", 0);
+        int is_online = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(srv, "online"));
         int has_esd = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(srv, "has_esd"));
         int has_pe = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(srv, "has_winpe"));
-        snprintf(info, sizeof info, "%s  ·  %d files%s%s", url, files,
-                 has_esd ? " · ESD" : "", has_pe ? " · WinPE" : "");
+        if (is_online) {
+            double gib = jnum(srv, "size_bytes", 0) / (1024.0 * 1024.0 * 1024.0);
+            if (gib > 0.1)
+                snprintf(info, sizeof info, "%s · %.1f GiB · %s",
+                         lang ? "Online" : "在线直下", gib, url);
+            else
+                snprintf(info, sizeof info, "%s · %s", lang ? "Online" : "在线直下", url);
+        } else {
+            snprintf(info, sizeof info, "%s  ·  %d files%s%s", url, files,
+                     has_esd ? " · ESD" : "", has_pe ? " · WinPE" : "");
+        }
         l = text(row, info, F36, C_MUTED, 1380);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_pos(l, 40, 88);

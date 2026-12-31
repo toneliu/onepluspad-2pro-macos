@@ -20,14 +20,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -42,6 +46,239 @@ SECTOR_BYTES = 4096
 WOA_DISCOVERY_PORT = 18081
 WOA_DISCOVERY_PROTO = 'erhai-woa-lan-v1'
 WOA_DISCOVERY_QUERY = b'ERHAI-WOA-DISCOVER'
+
+WOA_ONLINE_PRESETS = (
+    {
+        'id': 'tiny11-25h2-arm64',
+        'host': 'Tiny11 25H2 ARM64 (archive.org · 免电脑直下)',
+        'url': 'https://archive.org/download/tiny11_25H2/tiny11core_25H2_Oct25_arm64.iso',
+        'sha256': 'dbc533be2e3a679c548eb9e11b7827d0be9b7aea8d9fea8288fceba4965139e1',
+        'size_bytes': 3307509760,
+        'files': 1,
+        'has_esd': True,
+        'has_winpe': True,
+        'online': True,
+    },
+)
+WOA_DRIVERS_ZIP_URL = (
+    'https://github.com/zlj857857-alt/onepluspad-2pro-woa/releases/download/'
+    'v3-drivers-20261226/Erhai-WoA-Drivers-Standard-1226-1942.zip'
+)
+WOA_DRIVERS_ZIP_SHA256 = 'fc85b90c9026b5240cfd953a800f5dec606b0e31e0d0790a349d9447da41fcb4'
+_IMAGE_SUFFIXES = ('.iso', '.esd', '.wim')
+
+
+def online_server_entries() -> list[dict]:
+    """Return UI-ready preset entries for direct on-tablet download (no PC needed)."""
+    return [dict(item) for item in WOA_ONLINE_PRESETS]
+
+
+def is_direct_image_url(value: str | None) -> bool:
+    """Return True when VALUE is an HTTP/HTTPS URL pointing directly at an ISO/ESD/WIM file."""
+    if not value or not is_http_url(value):
+        return False
+    path = urllib.parse.urlparse(value).path.lower()
+    return path.endswith(_IMAGE_SUFFIXES)
+
+
+def preset_sha256_for_url(url: str) -> str | None:
+    norm = url.strip().rstrip('/')
+    for item in WOA_ONLINE_PRESETS:
+        if item['url'].rstrip('/') == norm:
+            return item['sha256']
+    return None
+
+
+def emit_progress(stage: str, done: int, total: int) -> None:
+    print(f'WOA_PROGRESS stage={stage} done={int(done)} total={int(total)}', flush=True)
+
+
+def safe_extract_zip_to(zip_path: Path, dest_dir: Path, expected_sha256: str | None = None) -> list[str]:
+    """Verify optional SHA-256 and extract ZIP archive while blocking ZipSlip path traversal."""
+    actual = sha256_file(zip_path)
+    if expected_sha256 and actual != expected_sha256.lower():
+        raise ValueError(f'SHA-256 mismatch for {zip_path.name}: got {actual}, expected {expected_sha256.lower()}')
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    extracted: list[str] = []
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        for info in zf.infolist():
+            name = info.filename.replace('\\', '/')
+            if name.startswith('/') or ':' in name.split('/', 1)[0]:
+                raise ValueError(f'Unsafe absolute path in zip {zip_path.name}: {info.filename!r}')
+            parts = PurePosixPath(name).parts
+            if '..' in parts:
+                raise ValueError(f'ZipSlip path traversal detected in {zip_path.name}: {info.filename!r}')
+            target = (dest_root / name).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise ValueError(f'Zip entry escapes destination directory: {info.filename!r}')
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, 'r') as src, target.open('wb') as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            extracted.append(name)
+    return extracted
+
+
+def download_resumable(
+    url: str,
+    dest: Path,
+    *,
+    expected_sha256: str | None = None,
+    attempts: int = 4,
+    progress_cb=None,
+    opener=urllib.request.urlopen,
+) -> Path:
+    """Download URL to DEST with HTTP Range 206 resume, bounded retries, and SHA-256 check."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file():
+        if not expected_sha256 or sha256_file(dest) == expected_sha256.lower():
+            sz = dest.stat().st_size
+            if progress_cb:
+                progress_cb(sz, sz)
+            return dest
+        dest.unlink(missing_ok=True)
+
+    partial = dest.with_name(dest.name + '.partial')
+    last_exc: Exception | None = None
+    for attempt in range(max(1, attempts)):
+        existing = partial.stat().st_size if partial.is_file() else 0
+        headers = {'User-Agent': 'opd2409-woa-zero-usb'}
+        if existing > 0:
+            headers['Range'] = f'bytes={existing}-'
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with opener(req, timeout=300) as resp:
+                status = getattr(resp, 'status', None)
+                if status is None and hasattr(resp, 'getcode'):
+                    status = resp.getcode()
+                resp_headers = getattr(resp, 'headers', None) or {}
+                resuming = (existing > 0 and status == 206)
+                mode = 'ab' if resuming else 'wb'
+                done = existing if resuming else 0
+                raw_len = resp_headers.get('Content-Length') if hasattr(resp_headers, 'get') else None
+                total = (done + int(raw_len)) if (raw_len and str(raw_len).isdigit()) else 0
+                with partial.open(mode) as out_f:
+                    last_emit = 0.0
+                    while True:
+                        chunk = resp.read(1 << 20)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        done += len(chunk)
+                        now = time.monotonic()
+                        if progress_cb and (now - last_emit >= 0.5):
+                            last_emit = now
+                            progress_cb(done, total or done)
+                if progress_cb:
+                    progress_cb(done, total or done)
+            if expected_sha256:
+                got = sha256_file(partial)
+                if got != expected_sha256.lower():
+                    partial.unlink(missing_ok=True)
+                    raise ValueError(f'SHA-256 mismatch for {dest.name}: got {got}, expected {expected_sha256.lower()}')
+            partial.replace(dest)
+            return dest
+        except ValueError:
+            partial.unlink(missing_ok=True)
+            raise
+        except (OSError, urllib.error.URLError) as exc:
+            last_exc = exc
+            if attempt + 1 < max(1, attempts):
+                time.sleep(min(2.0 ** attempt, 4.0))
+    raise last_exc if last_exc is not None else OSError(f'Failed to download {url}')
+
+
+def _find_ci_path(root: Path, rel: str) -> Path | None:
+    cur = root
+    for part in rel.split('/'):
+        if not cur.is_dir():
+            return None
+        hit = next((c for c in cur.iterdir() if c.name.lower() == part.lower()), None)
+        if hit is None:
+            return None
+        cur = hit
+    return cur
+
+
+def _normalize_extracted_dirs(root: Path) -> None:
+    """Normalize uppercase EFI/BOOT/SOURCES folders produced by ISO extraction to lowercase."""
+    for target in ('efi', 'boot', 'sources'):
+        hit = next((c for c in root.iterdir() if c.is_dir() and c.name.lower() == target and c.name != target), None)
+        if hit is not None:
+            tmp = root / f'.{target}.norm'
+            hit.rename(tmp)
+            tmp.rename(root / target)
+    sources = root / 'sources'
+    if sources.is_dir():
+        for name in ('install.esd', 'install.wim', 'boot.wim'):
+            hit = next((c for c in sources.iterdir() if c.is_file() and c.name.lower() == name and c.name != name), None)
+            if hit is not None:
+                hit.rename(sources / name)
+
+
+def prepare_online_source(
+    url: str,
+    work_dir: Path,
+    *,
+    need_winpe: bool = False,
+    expected_sha256: str | None = None,
+    drivers_url: str | None = None,
+    progress_cb=None,
+    runner=subprocess.run,
+    opener=urllib.request.urlopen,
+) -> Path:
+    """Download a direct ISO/ESD/WIM URL + verified 21-in-1 driver pack into WORK_DIR."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    parsed_name = Path(urllib.parse.urlparse(url).path).name or 'windows_image.iso'
+    suffix = Path(parsed_name).suffix.lower()
+    want_sha = (expected_sha256 or preset_sha256_for_url(url) or '').strip() or None
+
+    emit_progress('download', 0, 1)
+    dl_file = work_dir / parsed_name
+    cb = progress_cb or (lambda d, t: emit_progress('download', d, t))
+    download_resumable(url, dl_file, expected_sha256=want_sha, progress_cb=cb, opener=opener)
+
+    drv_url = (drivers_url or os.environ.get('ERHAI_WOA_DRIVERS_URL') or WOA_DRIVERS_ZIP_URL).strip()
+    drv_zip = work_dir / 'Erhai-WoA-Drivers-Standard.zip'
+    download_resumable(drv_url, drv_zip, expected_sha256=WOA_DRIVERS_ZIP_SHA256, opener=opener)
+
+    pack_root = work_dir / 'staged'
+    pack_root.mkdir(parents=True, exist_ok=True)
+    emit_progress('assemble', 0, 3)
+    safe_extract_zip_to(drv_zip, pack_root / 'ErhaiPack', expected_sha256=WOA_DRIVERS_ZIP_SHA256)
+    drv_zip.unlink(missing_ok=True)
+
+    emit_progress('assemble', 1, 3)
+    if suffix == '.iso':
+        sevenzip = shutil.which('7zz') or shutil.which('7z')
+        if not sevenzip:
+            raise RuntimeError('Neither 7zz nor 7z is installed to extract the downloaded ISO')
+        targets = [
+            'sources/install.esd', 'sources/install.wim',
+            'SOURCES/INSTALL.ESD', 'SOURCES/INSTALL.WIM',
+        ]
+        if need_winpe:
+            targets += ['efi', 'EFI', 'boot', 'BOOT', 'sources/boot.wim', 'SOURCES/BOOT.WIM']
+        runner([sevenzip, 'x', '-y', f'-o{pack_root}', str(dl_file), *targets], check=True)
+        _normalize_extracted_dirs(pack_root)
+        # Immediately remove the full ISO to reclaim tmpfs/RAM space.
+        dl_file.unlink(missing_ok=True)
+    else:
+        src_dir = pack_root / 'sources'
+        src_dir.mkdir(parents=True, exist_ok=True)
+        dst_name = 'install.wim' if suffix == '.wim' else 'install.esd'
+        shutil.move(str(dl_file), str(src_dir / dst_name))
+
+    has_install = (pack_root / 'sources/install.esd').is_file() or (pack_root / 'sources/install.wim').is_file()
+    if not has_install:
+        raise FileNotFoundError(f'No sources/install.esd or sources/install.wim extracted from {parsed_name}')
+    if need_winpe and not (_find_ci_path(pack_root, 'sources/boot.wim') or (pack_root / 'sources/boot.wim').is_file()):
+        raise FileNotFoundError(f'No sources/boot.wim extracted from {parsed_name} for WinPE staging')
+    emit_progress('assemble', 2, 3)
+    return pack_root
 
 
 def parse_discovery_packet(raw: bytes) -> dict | None:
@@ -484,6 +721,8 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument('--first-lba', type=int, default=None)
     ps.add_argument('--auto-gpt', action='store_true', help='Discover partition devices & GUIDs from live GPT')
     ps.add_argument('--disk', default='/dev/sda')
+    ps.add_argument('--sha256', default=None, help='Optional expected SHA-256 for direct ISO/ESD URL')
+    ps.add_argument('--work-dir', default=None, help='Optional staging directory for online download/extraction')
     ps.add_argument('--dry-run', action='store_true')
 
     pd = sub.add_parser('direct-apply', help='Scheme 2: Apply install.esd/wim directly to NTFS + write BCD (zero USB & WinPE)')
@@ -499,6 +738,8 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument('--winpe-part-guid', default=None)
     pd.add_argument('--auto-gpt', action='store_true', help='Discover partition devices & GUIDs from live GPT')
     pd.add_argument('--disk', default='/dev/sda')
+    pd.add_argument('--sha256', default=None, help='Optional expected SHA-256 for direct ISO/ESD URL')
+    pd.add_argument('--work-dir', default=None, help='Optional staging directory for online download/extraction')
     pd.add_argument('--locale', default='zh-CN')
     pd.add_argument('--testsigning', action='store_true')
     pd.add_argument('--dry-run', action='store_true')
@@ -518,6 +759,8 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument('--winpe-part-guid', default=None)
     pb.add_argument('--auto-gpt', action='store_true', help='Discover partition devices & GUIDs from live GPT')
     pb.add_argument('--disk', default='/dev/sda')
+    pb.add_argument('--sha256', default=None, help='Optional expected SHA-256 for direct ISO/ESD URL')
+    pb.add_argument('--work-dir', default=None, help='Optional staging directory for online download/extraction')
     pb.add_argument('--locale', default='zh-CN')
     pb.add_argument('--testsigning', action='store_true')
     pb.add_argument('--dry-run', action='store_true')
@@ -527,53 +770,83 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     gpt = discover_gpt_targets(args.disk) if getattr(args, 'auto_gpt', False) else None
+    source_arg = getattr(args, 'source', None)
+    sha_arg = getattr(args, 'sha256', None)
+    work_dir_arg = getattr(args, 'work_dir', None)
 
-    if args.cmd == 'stage-winpe':
-        winpe_dev = args.winpe_dev or (gpt['winpe_dev'] if gpt else None)
-        first_lba = args.first_lba if args.first_lba is not None else (gpt['winpe_first_lba'] if gpt else None)
-        if not winpe_dev:
-            raise SystemExit('stage-winpe requires --winpe-dev or --auto-gpt with a winpe partition')
-        res = stage_winpe(source=args.source, winpe_dev=winpe_dev, first_lba=first_lba, dry_run=args.dry_run)
-    elif args.cmd == 'direct-apply':
-        win_dev = args.win_dev or (gpt['win_dev'] if gpt else None)
-        esp_dev = gpt['esp_dev'] if gpt else None
-        disk_guid = args.disk_guid or (gpt['disk_guid'] if gpt else None)
-        esp_guid = args.esp_part_guid or (gpt['esp_part_guid'] if gpt else None)
-        win_guid = args.win_part_guid or (gpt['win_part_guid'] if gpt else None)
-        winpe_guid = args.winpe_part_guid or (gpt['winpe_part_guid'] if gpt else None)
-        if not all((win_dev, disk_guid, esp_guid, win_guid)):
-            raise SystemExit('direct-apply requires --win-dev/--disk-guid/--esp-part-guid/--win-part-guid or --auto-gpt')
-        if args.esp_mount is None and not esp_dev:
-            raise SystemExit('direct-apply requires --esp-mount or --auto-gpt')
-        res = direct_apply(
-            wim=args.wim, source=args.source, win_dev=win_dev, esp_mount=args.esp_mount, esp_dev=esp_dev,
-            disk_guid=disk_guid, esp_part_guid=esp_guid, win_part_guid=win_guid,
-            drivers_dir=args.drivers_dir, index=args.index, locale=args.locale,
-            testsigning=args.testsigning, winpe_part_guid=winpe_guid, dry_run=args.dry_run,
-        )
+    def _run_with_source(resolved_source: str, resolved_wim: str | None) -> dict:
+        if args.cmd == 'stage-winpe':
+            winpe_dev = args.winpe_dev or (gpt['winpe_dev'] if gpt else None)
+            first_lba = args.first_lba if args.first_lba is not None else (gpt['winpe_first_lba'] if gpt else None)
+            if not winpe_dev:
+                raise SystemExit('stage-winpe requires --winpe-dev or --auto-gpt with a winpe partition')
+            emit_progress('boot', 0, 1)
+            out = stage_winpe(source=resolved_source, winpe_dev=winpe_dev, first_lba=first_lba, dry_run=args.dry_run)
+            emit_progress('boot', 1, 1)
+            return out
+        elif args.cmd == 'direct-apply':
+            win_dev = args.win_dev or (gpt['win_dev'] if gpt else None)
+            esp_dev = gpt['esp_dev'] if gpt else None
+            disk_guid = args.disk_guid or (gpt['disk_guid'] if gpt else None)
+            esp_guid = args.esp_part_guid or (gpt['esp_part_guid'] if gpt else None)
+            win_guid = args.win_part_guid or (gpt['win_part_guid'] if gpt else None)
+            winpe_guid = args.winpe_part_guid or (gpt['winpe_part_guid'] if gpt else None)
+            if not all((win_dev, disk_guid, esp_guid, win_guid)):
+                raise SystemExit('direct-apply requires --win-dev/--disk-guid/--esp-part-guid/--win-part-guid or --auto-gpt')
+            if args.esp_mount is None and not esp_dev:
+                raise SystemExit('direct-apply requires --esp-mount or --auto-gpt')
+            emit_progress('boot', 0, 1)
+            out = direct_apply(
+                wim=resolved_wim, source=resolved_source, win_dev=win_dev, esp_mount=args.esp_mount, esp_dev=esp_dev,
+                disk_guid=disk_guid, esp_part_guid=esp_guid, win_part_guid=win_guid,
+                drivers_dir=args.drivers_dir, index=args.index, locale=args.locale,
+                testsigning=args.testsigning, winpe_part_guid=winpe_guid, dry_run=args.dry_run,
+            )
+            emit_progress('boot', 1, 1)
+            return out
+        else:
+            win_dev = args.win_dev or (gpt['win_dev'] if gpt else None)
+            winpe_dev = args.winpe_dev or (gpt['winpe_dev'] if gpt else None)
+            first_lba = args.first_lba if args.first_lba is not None else (gpt['winpe_first_lba'] if gpt else None)
+            esp_dev = gpt['esp_dev'] if gpt else None
+            disk_guid = args.disk_guid or (gpt['disk_guid'] if gpt else None)
+            esp_guid = args.esp_part_guid or (gpt['esp_part_guid'] if gpt else None)
+            win_guid = args.win_part_guid or (gpt['win_part_guid'] if gpt else None)
+            winpe_guid = args.winpe_part_guid or (gpt['winpe_part_guid'] if gpt else None)
+            if not all((win_dev, winpe_dev, disk_guid, esp_guid, win_guid, winpe_guid)):
+                raise SystemExit('install-both requires all devices/GUIDs or --auto-gpt with a winpe partition')
+            if args.esp_mount is None and not esp_dev:
+                raise SystemExit('install-both requires --esp-mount or --auto-gpt')
+            emit_progress('boot', 0, 2)
+            r_win = direct_apply(
+                wim=resolved_wim, source=resolved_source, win_dev=win_dev, esp_mount=args.esp_mount, esp_dev=esp_dev,
+                disk_guid=disk_guid, esp_part_guid=esp_guid, win_part_guid=win_guid,
+                drivers_dir=args.drivers_dir, index=args.index, locale=args.locale,
+                testsigning=args.testsigning, winpe_part_guid=winpe_guid, dry_run=args.dry_run,
+            )
+            emit_progress('boot', 1, 2)
+            r_pe = stage_winpe(
+                source=resolved_source, winpe_dev=winpe_dev, first_lba=first_lba, dry_run=args.dry_run,
+            )
+            emit_progress('boot', 2, 2)
+            return {'scheme': 'install-both', 'direct_apply': r_win, 'stage_winpe': r_pe, 'hardware_tested': False}
+
+    emit_progress('check', 1, 1)
+    if source_arg and is_direct_image_url(source_arg) and not args.dry_run:
+        need_winpe = args.cmd in ('stage-winpe', 'install-both')
+        if work_dir_arg:
+            staged = prepare_online_source(
+                source_arg, Path(work_dir_arg), need_winpe=need_winpe, expected_sha256=sha_arg,
+            )
+            res = _run_with_source(str(staged), None)
+        else:
+            with tempfile.TemporaryDirectory(prefix='woa-online-') as td:
+                staged = prepare_online_source(
+                    source_arg, Path(td), need_winpe=need_winpe, expected_sha256=sha_arg,
+                )
+                res = _run_with_source(str(staged), None)
     else:
-        win_dev = args.win_dev or (gpt['win_dev'] if gpt else None)
-        winpe_dev = args.winpe_dev or (gpt['winpe_dev'] if gpt else None)
-        first_lba = args.first_lba if args.first_lba is not None else (gpt['winpe_first_lba'] if gpt else None)
-        esp_dev = gpt['esp_dev'] if gpt else None
-        disk_guid = args.disk_guid or (gpt['disk_guid'] if gpt else None)
-        esp_guid = args.esp_part_guid or (gpt['esp_part_guid'] if gpt else None)
-        win_guid = args.win_part_guid or (gpt['win_part_guid'] if gpt else None)
-        winpe_guid = args.winpe_part_guid or (gpt['winpe_part_guid'] if gpt else None)
-        if not all((win_dev, winpe_dev, disk_guid, esp_guid, win_guid, winpe_guid)):
-            raise SystemExit('install-both requires all devices/GUIDs or --auto-gpt with a winpe partition')
-        if args.esp_mount is None and not esp_dev:
-            raise SystemExit('install-both requires --esp-mount or --auto-gpt')
-        r_win = direct_apply(
-            wim=args.wim, source=args.source, win_dev=win_dev, esp_mount=args.esp_mount, esp_dev=esp_dev,
-            disk_guid=disk_guid, esp_part_guid=esp_guid, win_part_guid=win_guid,
-            drivers_dir=args.drivers_dir, index=args.index, locale=args.locale,
-            testsigning=args.testsigning, winpe_part_guid=winpe_guid, dry_run=args.dry_run,
-        )
-        r_pe = stage_winpe(
-            source=args.source, winpe_dev=winpe_dev, first_lba=first_lba, dry_run=args.dry_run,
-        )
-        res = {'scheme': 'install-both', 'direct_apply': r_win, 'stage_winpe': r_pe, 'hardware_tested': False}
+        res = _run_with_source(source_arg, getattr(args, 'wim', None))
     print(json.dumps(res, indent=2))
     return 0
 

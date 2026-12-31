@@ -436,17 +436,28 @@ class Server(tablet.Events):
         return bool(table and any(p.name == 'winpe' for p in table.parts))
 
     def woa_deploy_screen(self, scan=False, scheme='direct-apply', url=None, error=None):
-        servers = []
+        woa = self._woa_mod()
+        lan_servers = []
         if scan:
             try:
-                servers = self._woa_mod().discover_lan_servers(timeout=1.2)
+                lan_servers = woa.discover_lan_servers(timeout=1.2)
             except Exception as err:
                 self.report(f'WoA LAN discovery failed: {err}')
         else:
             prev = self.current() if self.current() and self.current().get('screen') == 'woa_deploy' else {}
-            servers = prev.get('servers', [])
+            lan_servers = [s for s in prev.get('servers', []) if not s.get('online')]
+        servers = lan_servers + woa.online_server_entries()
         return dict(screen='woa_deploy', servers=servers, has_winpe=self._has_winpe_part(),
                     scheme=scheme, url=url or (servers[0]['url'] if servers else ''), error=error)
+
+    def _handle_woa_progress_line(self, line):
+        m = re.fullmatch(r'WOA_PROGRESS stage=(check|download|assemble|boot) done=(\d+) total=(\d+)', line.strip())
+        if not m:
+            return False
+        stage, done, total = m.group(1), int(m.group(2)), int(m.group(3))
+        if self.progress is not None:
+            self.transferred(stage, done, total)
+        return True
 
     def run_woa_deploy(self, scheme, url):
         self.progress = self.new_progress()
@@ -454,17 +465,15 @@ class Server(tablet.Events):
         try:
             self.step('check')
             self.progress.update('check', NOMINAL_BYTES['check'], NOMINAL_BYTES['check'])
-            self.step('download')
             cmd = ['/bin/erhai-woa-deploy', scheme, '--auto-gpt', '--source', url]
             self.report('WOA EXEC ' + ' '.join(cmd))
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             for line in proc.stdout or ():
-                self.report('WOA ' + line.rstrip())
+                if not self._handle_woa_progress_line(line):
+                    self.report('WOA ' + line.rstrip())
             rc = proc.wait()
             if rc != 0:
                 raise RuntimeError(f'erhai-woa-deploy exited with code {rc}')
-            self.step('assemble')
-            self.step('boot')
         except Exception as error:
             self.fail(self.active_step(), error)
             return

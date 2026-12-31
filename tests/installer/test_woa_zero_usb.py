@@ -310,6 +310,7 @@ class TestWoaZeroUsb(unittest.TestCase):
         srv = setup_server.Server(lambda line: sent.append(line))
         srv.probe = types.SimpleNamespace(
             table=types.SimpleNamespace(parts=[types.SimpleNamespace(name='windows')]),
+            power=lambda: (88, True),
         )
         srv.history.append({'screen': 'woa_deploy', 'servers': []})
         srv.mark = lambda: None
@@ -335,6 +336,142 @@ class TestWoaZeroUsb(unittest.TestCase):
         srv.back()
         self.assertIsNone(srv.progress)
         self.assertEqual(_json.loads(sent[-1])['screen'], 'woa_deploy')
+
+        # Verify woa_deploy_screen includes online preset even when no LAN PCs found
+        screen_msg = srv.woa_deploy_screen(scan=False)
+        self.assertTrue(any(s.get('online') and 'tiny11core_25H2_Oct25_arm64.iso' in s['url'] for s in screen_msg['servers']))
+
+        # Verify WOA_PROGRESS line parsing advances progress cleanly
+        srv.progress = srv.new_progress()
+        self.assertTrue(srv._handle_woa_progress_line('WOA_PROGRESS stage=download done=1000 total=2000\n'))
+        self.assertEqual(srv.progress.state['download'], 'active')
+        self.assertEqual(srv.progress.done['download'], 1000)
+        self.assertFalse(srv._handle_woa_progress_line('not a progress line'))
+
+    def test_online_direct_download_resume_and_iso_extract(self):
+        import hashlib
+        import io
+        import zipfile
+
+        # Direct image URL detection
+        self.assertTrue(woa_zero_usb.is_direct_image_url('https://archive.org/download/tiny11_25H2/tiny11core_25H2_Oct25_arm64.iso'))
+        self.assertTrue(woa_zero_usb.is_direct_image_url('https://example.com/install.esd?token=abc'))
+        self.assertTrue(woa_zero_usb.is_direct_image_url('http://10.0.0.2/install.wim'))
+        self.assertFalse(woa_zero_usb.is_direct_image_url('http://192.168.1.10:18080'))
+        self.assertFalse(woa_zero_usb.is_direct_image_url('ftp://example.com/a.iso'))
+
+        # Preset lookup returns pinned SHA-256
+        preset_url = woa_zero_usb.WOA_ONLINE_PRESETS[0]['url']
+        self.assertEqual(woa_zero_usb.preset_sha256_for_url(preset_url), woa_zero_usb.WOA_ONLINE_PRESETS[0]['sha256'])
+
+        # Resumable download: 200 fresh, 206 resume, and SHA-256 mismatch cleanup
+        full_data = b'0123456789ABCDEF' * 100
+        full_sha = hashlib.sha256(full_data).hexdigest()
+
+        class FakeResp(io.BytesIO):
+            def __init__(self, body, status, length):
+                super().__init__(body)
+                self.status = status
+                self.headers = {'Content-Length': str(length)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        seen_ranges = []
+
+        def fake_resume_opener(req, timeout=300):
+            rng = req.get_header('Range')
+            seen_ranges.append(rng)
+            if rng and rng.startswith('bytes='):
+                start = int(rng.split('=')[1].split('-')[0])
+                tail = full_data[start:]
+                return FakeResp(tail, 206, len(tail))
+            return FakeResp(full_data, 200, len(full_data))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p1 = root / 'fresh.bin'
+            prog = []
+            woa_zero_usb.download_resumable(
+                'https://example.com/fresh.bin', p1, expected_sha256=full_sha,
+                progress_cb=lambda d, t: prog.append((d, t)), opener=fake_resume_opener,
+            )
+            self.assertEqual(p1.read_bytes(), full_data)
+            self.assertTrue(prog and prog[-1] == (len(full_data), len(full_data)))
+
+            # Resume from existing .partial file
+            p2 = root / 'resumed.bin'
+            p2_part = root / 'resumed.bin.partial'
+            p2_part.write_bytes(full_data[:400])
+            woa_zero_usb.download_resumable(
+                'https://example.com/resumed.bin', p2, expected_sha256=full_sha, opener=fake_resume_opener,
+            )
+            self.assertIn('bytes=400-', seen_ranges)
+            self.assertEqual(p2.read_bytes(), full_data)
+
+            # Corrupt SHA-256 raises ValueError and removes .partial
+            p3 = root / 'bad.bin'
+            with self.assertRaises(ValueError):
+                woa_zero_usb.download_resumable(
+                    'https://example.com/bad.bin', p3, expected_sha256='0' * 64, opener=fake_resume_opener,
+                )
+            self.assertFalse(p3.exists())
+            self.assertFalse((root / 'bad.bin.partial').exists())
+
+            # Build fake driver zip + test prepare_online_source for ISO (unlinks ISO after extract)
+            zbuf = io.BytesIO()
+            with zipfile.ZipFile(zbuf, 'w') as zf:
+                zf.writestr('Erhai-WoA-Drivers-Standard/Drivers/a.inf', ';inf')
+            drv_bytes = zbuf.getvalue()
+            iso_bytes = b'ISO9660-MOCK'
+            iso_sha = hashlib.sha256(iso_bytes).hexdigest()
+            esd_bytes = b'MSWIM\x00\x00\x00'
+            esd_sha = hashlib.sha256(esd_bytes).hexdigest()
+
+            old_drv_sha = woa_zero_usb.WOA_DRIVERS_ZIP_SHA256
+            woa_zero_usb.WOA_DRIVERS_ZIP_SHA256 = hashlib.sha256(drv_bytes).hexdigest()
+            try:
+                def online_opener(req, timeout=300):
+                    u = req.full_url
+                    if u.endswith('.zip'):
+                        return FakeResp(drv_bytes, 200, len(drv_bytes))
+                    if u.endswith('.esd'):
+                        return FakeResp(esd_bytes, 200, len(esd_bytes))
+                    return FakeResp(iso_bytes, 200, len(iso_bytes))
+
+                ran = []
+
+                def fake_7zz(cmd, check=True):
+                    ran.append(cmd)
+                    out_arg = next(a for a in cmd if a.startswith('-o'))
+                    out_root = Path(out_arg[2:])
+                    (out_root / 'SOURCES').mkdir(parents=True, exist_ok=True)
+                    (out_root / 'SOURCES/INSTALL.ESD').write_bytes(b'MSWIM\x00\x00\x00')
+                    (out_root / 'SOURCES/BOOT.WIM').write_bytes(b'MSWIM\x00\x00\x00')
+
+                staged = woa_zero_usb.prepare_online_source(
+                    'https://example.com/win11_arm64.iso', root / 'work-iso',
+                    need_winpe=True, expected_sha256=iso_sha, runner=fake_7zz, opener=online_opener,
+                )
+                self.assertTrue((staged / 'sources/install.esd').is_file())
+                self.assertTrue((staged / 'sources/boot.wim').is_file())
+                self.assertTrue((staged / 'ErhaiPack/Erhai-WoA-Drivers-Standard/Drivers/a.inf').is_file())
+                self.assertFalse((root / 'work-iso/win11_arm64.iso').exists())
+                self.assertTrue(any('7z' in Path(c[0]).name for c in ran))
+
+                # Direct .esd URL skips 7zz entirely
+                ran.clear()
+                staged_esd = woa_zero_usb.prepare_online_source(
+                    'https://example.com/install.esd', root / 'work-esd',
+                    need_winpe=False, expected_sha256=esd_sha, runner=fake_7zz, opener=online_opener,
+                )
+                self.assertTrue((staged_esd / 'sources/install.esd').is_file())
+                self.assertFalse(ran)
+            finally:
+                woa_zero_usb.WOA_DRIVERS_ZIP_SHA256 = old_drv_sha
 
 
 if __name__ == '__main__':

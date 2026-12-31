@@ -46,10 +46,12 @@ PROGRAMS = {
     'usr/sbin/wpa_supplicant': 'wpa_supplicant', 'usr/bin/tar': 'tar',
     'usr/bin/unshare': 'unshare',
     'usr/bin/wimlib-imagex': 'wimlib-imagex',
+    'usr/lib/7zip/7zz': '7zz',
     'sbin/mkntfs': 'mkntfs', 'bin/ntfs-3g': 'ntfs-3g', 'bin/ntfsfix': 'ntfsfix', 'sbin/ntfscp': 'ntfscp',
 }
 LINKS = {'mkfs.ext4': 'mke2fs', 'fsck.ext4': 'e2fsck', 'mkfs.vfat': 'mkfs.fat', 'mkfs.ntfs': 'mkntfs',
          'wimapply': 'wimlib-imagex', 'wimextract': 'wimlib-imagex', 'wiminfo': 'wimlib-imagex',
+         '7z': '7zz',
          'unzstd': 'zstd', 'python3': '../usr/bin/python3.12', 'python3.12': '../usr/bin/python3.12'}
 APPLETS = ('sh mount umount mkdir ln cat sed head tail tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip '
            'sha256sum stat cp mv rm printf reboot poweroff insmod rmmod lsmod readlink ls ip udhcpc date chown du '
@@ -74,6 +76,7 @@ PROBES = {
     'wpa_supplicant': (['-v'], 'wpa_supplicant v2'),
     'tar': (['--version'], 'GNU tar'), 'mkapfs': (['-v'], 'mkapfs '), 'apfsck': (['-v'], 'apfsck '),
     'wimlib-imagex': (['--version'], 'wimlib-imagex'), 'mkntfs': (['--version'], 'mkntfs'),
+    '7zz': (['i'], '7-Zip'),
     'ntfs-3g': (['--version'], 'ntfs-3g'), 'ntfsfix': (['--version'], 'ntfsfix'),
     'ntfscp': (['--version'], 'ntfscp'),
     'macho-inventory': (['/tmp'], 'inventory: 0 files'), 'erhai-installer-ui': (['--help'], 'usage: erhai-installer-ui'),

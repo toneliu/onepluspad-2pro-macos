@@ -25,6 +25,7 @@ import runpy
 import shlex
 import shutil
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -77,6 +78,43 @@ WOA_UEFI_ZIP_URL = (
     'v3-drivers-20261226/erhai-uefi-20261223-rootdse-universal.zip'
 )
 WOA_UEFI_ZIP_SHA256 = 'dad075cd5bc478486a519ab3d1019abc32da1882ab76df25f45622f44f5f9045'
+
+
+def resolve_woa_uefi_url(args=None):
+    """Return mirror URL override from --woa-uefi-url or ERHAI_WOA_UEFI_URL, else upstream release URL."""
+    override = getattr(args, 'woa_uefi_url', None) if args is not None else None
+    if not override:
+        override = os.environ.get('ERHAI_WOA_UEFI_URL')
+    override = (override or '').strip()
+    return override if override else WOA_UEFI_ZIP_URL
+
+
+def download_with_retry(url, dest, *, attempts=3, backoff=(1.0, 2.0), timeout=60,
+                        user_agent='onepluspad-2pro-macos-win-installer',
+                        opener=urllib.request.urlopen, sleeper=time.sleep):
+    """Download URL to DEST atomically via .partial temp file with bounded retries."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(dest.name + '.partial')
+    last_exc = None
+    for idx in range(max(1, attempts)):
+        partial.unlink(missing_ok=True)
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': user_agent})
+            with opener(req, timeout=timeout) as resp, partial.open('wb') as dst:
+                shutil.copyfileobj(resp, dst, 1 << 20)
+            if partial.stat().st_size == 0:
+                raise OSError('downloaded file is empty')
+            partial.replace(dest)
+            return dest
+        except (OSError, urllib.error.URLError) as exc:
+            last_exc = exc
+            partial.unlink(missing_ok=True)
+            if idx + 1 < attempts:
+                wait = backoff[min(idx, len(backoff) - 1)] if backoff else 0.0
+                if wait > 0:
+                    sleeper(wait)
+    raise last_exc if last_exc is not None else OSError(f'failed to download {url}')
 
 
 def extract_woa_uefi_zip(zip_path, expected_sha256, dest_img):
@@ -820,13 +858,11 @@ class TabletInstaller(main.Installer):
         woa_dir.mkdir(parents=True, exist_ok=True)
         zip_path = woa_dir / 'erhai-uefi-woa.zip'
         img_path = woa_dir / 'erhai-woa-uefi.img'
+        url = resolve_woa_uefi_url(self.args)
         try:
-            req = urllib.request.Request(
-                WOA_UEFI_ZIP_URL,
-                headers={'User-Agent': 'onepluspad-2pro-macos-win-installer'},
-            )
-            with urllib.request.urlopen(req, timeout=60) as resp, zip_path.open('wb') as dst:
-                shutil.copyfileobj(resp, dst, 1 << 20)
+            if url != WOA_UEFI_ZIP_URL:
+                print(f'Fetching WoA UEFI from mirror URL (SHA-256 still enforced): {url}', flush=True)
+            download_with_retry(url, zip_path, attempts=3, backoff=(1.0, 2.0), timeout=60)
             digest, member = extract_woa_uefi_zip(zip_path, WOA_UEFI_ZIP_SHA256, img_path)
             self.put(root, 'EFI/Erhai/erhai-woa-uefi.img', img_path)
             self.put_bytes(root, 'EFI/Erhai/erhai-woa-uefi.sha256', f'{digest}  erhai-woa-uefi.img\n'.encode())
@@ -834,8 +870,12 @@ class TabletInstaller(main.Installer):
         except (OSError, urllib.error.URLError, ValueError, zipfile.BadZipFile) as exc:
             print(f'WARNING Failed to fetch/verify WoA UEFI ({exc}); continuing macOS install without '
                   'EFI/Erhai/erhai-woa-uefi.img', flush=True)
+            print('HINT Manually copy erhai-woa-uefi.img (or woa-uefi.fd) and erhai-woa-uefi.sha256 into '
+                  'macos_esp:\\EFI\\Erhai\\, or re-run with ERHAI_WOA_UEFI_URL=<mirror> (SHA-256 enforced).',
+                  flush=True)
         finally:
             zip_path.unlink(missing_ok=True)
+            zip_path.with_name(zip_path.name + '.partial').unlink(missing_ok=True)
 
     def boot_inputs(self):
         """Stage 0 and the board UEFI this installation put on the ESP, for a resumed boot step."""

@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Host-side Windows 11 ARM64 preparation, WoA pack fetcher, and ESP verifier
+for OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 2 Pro (OPD2413 / erhai).
+
+No proprietary Microsoft images or Qualcomm binaries are bundled or fetched from
+anti-bot portals. Users supply their own Windows 11 ARM64 ISO, install.wim, or
+install.esd; this tool verifies formats, fetches SHA-256-pinned open-release WoA
+UEFI/driver archives, prepares a USB installation directory (ErhaiPack/), and
+checks a mounted macos_esp partition before booting Windows.
+
+All outputs are marked hardware_tested=false.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+import zipfile
+
+WOA_RELEASE_TAG = 'v3-drivers-20261226'
+WOA_BASE_URL = f'https://github.com/zlj857857-alt/onepluspad-2pro-woa/releases/download/{WOA_RELEASE_TAG}'
+WOA_ASSETS = {
+    'uefi': {
+        'filename': 'erhai-uefi-20261223-rootdse-universal.zip',
+        'url': f'{WOA_BASE_URL}/erhai-uefi-20261223-rootdse-universal.zip',
+        'sha256': 'dad075cd5bc478486a519ab3d1019abc32da1882ab76df25f45622f44f5f9045',
+    },
+    'drivers': {
+        'filename': 'Erhai-WoA-Drivers-Standard-1226-1942.zip',
+        'url': f'{WOA_BASE_URL}/Erhai-WoA-Drivers-Standard-1226-1942.zip',
+        'sha256': 'fc85b90c9026b5240cfd953a800f5dec606b0e31e0d0790a349d9447da41fcb4',
+    },
+}
+
+WIM_MAGIC = b'MSWIM\x00\x00\x00'
+ISO9660_MAGIC = b'CD001'
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path, *, expected_sha256: str | None = None) -> list[str]:
+    """Verify optional SHA-256 and extract ZIP archive while blocking ZipSlip path traversal."""
+    actual = sha256_file(zip_path)
+    if expected_sha256 and actual != expected_sha256.lower():
+        raise ValueError(f'SHA-256 mismatch for {zip_path.name}: got {actual}, expected {expected_sha256.lower()}')
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    extracted: list[str] = []
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        for info in zf.infolist():
+            name = info.filename.replace('\\', '/')
+            if name.startswith('/') or ':' in name.split('/', 1)[0]:
+                raise ValueError(f'Unsafe absolute path in zip {zip_path.name}: {info.filename!r}')
+            parts = PurePosixPath(name).parts
+            if any(p in ('..', '') for p in parts if p != ''):
+                if '..' in parts:
+                    raise ValueError(f'ZipSlip path traversal detected in {zip_path.name}: {info.filename!r}')
+            target = (dest_root / name).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise ValueError(f'Zip entry escapes destination directory: {info.filename!r}')
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, 'r') as src, target.open('wb') as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            extracted.append(name)
+    return extracted
+
+
+def extract_uefi_from_zip(zip_path: Path, dest_img: Path, *, expected_sha256: str | None = None) -> tuple[str, str]:
+    actual = sha256_file(zip_path)
+    if expected_sha256 and actual != expected_sha256.lower():
+        raise ValueError(f'WoA UEFI zip SHA-256 mismatch: got {actual}, expected {expected_sha256.lower()}')
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        candidates = [
+            info for info in zf.infolist()
+            if not info.is_dir() and Path(info.filename).suffix.lower() in ('.img', '.fd')
+        ]
+        if not candidates:
+            raise ValueError(f'{zip_path.name} contains no .img or .fd UEFI image')
+        candidates.sort(key=lambda info: (Path(info.filename).suffix.lower() != '.img', -info.file_size))
+        chosen = candidates[0]
+        data = zf.read(chosen)
+    if not data:
+        raise ValueError(f'{chosen.filename} inside {zip_path.name} is empty')
+    dest_img.parent.mkdir(parents=True, exist_ok=True)
+    dest_img.write_bytes(data)
+    return hashlib.sha256(data).hexdigest(), chosen.filename
+
+
+def _run_tool_text(cmd: list[str]) -> str | None:
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def inspect_windows_image(source: Path, *, compute_sha256: bool = True) -> dict:
+    """Inspect a user-supplied ISO, install.wim, or install.esd without executing it."""
+    if not source.is_file():
+        raise FileNotFoundError(f'Image not found: {source}')
+    size = source.stat().st_size
+    suffix = source.suffix.lower()
+    with source.open('rb') as f:
+        head = f.read(16)
+        pvd_magic = b''
+        if size >= 0x8006:
+            f.seek(0x8001)
+            pvd_magic = f.read(5)
+
+    image_kind = 'unknown'
+    install_entries: list[str] = []
+    arch_hint = 'unknown'
+
+    if head.startswith(WIM_MAGIC) or suffix in ('.wim', '.esd'):
+        if head.startswith(WIM_MAGIC):
+            image_kind = 'esd' if suffix == '.esd' else 'wim'
+            info_out = _run_tool_text(['wimlib-imagex', 'info', str(source)])
+            if info_out:
+                if re.search(r'Architecture:\s*ARM64', info_out, re.IGNORECASE):
+                    arch_hint = 'arm64'
+                elif re.search(r'Architecture:\s*x86_64|x64', info_out, re.IGNORECASE):
+                    arch_hint = 'x64'
+                elif re.search(r'Architecture:\s*x86\b', info_out, re.IGNORECASE):
+                    arch_hint = 'x86'
+            else:
+                if 'arm64' in source.name.lower() or 'aarch64' in source.name.lower():
+                    arch_hint = 'arm64-filename-hint'
+        else:
+            image_kind = 'invalid-wim-magic'
+    elif pvd_magic == ISO9660_MAGIC or suffix == '.iso':
+        if pvd_magic == ISO9660_MAGIC:
+            image_kind = 'iso9660'
+            listing = _run_tool_text(['7z', 'l', str(source)]) or _run_tool_text(['bsdtar', '-tf', str(source)])
+            if listing:
+                for line in listing.splitlines():
+                    low = line.lower().replace('\\', '/')
+                    if 'sources/install.wim' in low or 'sources/install.esd' in low:
+                        install_entries.append(line.strip())
+                    if 'arm64' in low or 'aarch64' in low:
+                        arch_hint = 'arm64'
+            if arch_hint == 'unknown' and ('arm64' in source.name.lower() or 'aarch64' in source.name.lower()):
+                arch_hint = 'arm64-filename-hint'
+        else:
+            image_kind = 'invalid-iso-magic'
+
+    valid_format = image_kind in ('wim', 'esd', 'iso9660')
+    return {
+        'path': str(source),
+        'filename': source.name,
+        'size_bytes': size,
+        'sha256': sha256_file(source) if compute_sha256 else None,
+        'kind': image_kind,
+        'valid_format': valid_format,
+        'architecture_hint': arch_hint,
+        'install_entries': install_entries,
+        'arm64_warning': (
+            'Image architecture appears non-ARM64; OPD2409 requires Windows 11 ARM64.'
+            if arch_hint in ('x64', 'x86') else None
+        ),
+        'hardware_tested': False,
+    }
+
+
+def download_verified(url: str, dest: Path, expected_sha256: str, *, attempts: int = 3) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file() and sha256_file(dest) == expected_sha256.lower():
+        return dest
+    partial = dest.with_name(dest.name + '.partial')
+    last_exc: Exception | None = None
+    for _ in range(max(1, attempts)):
+        partial.unlink(missing_ok=True)
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'opd2409-woa-deploy'})
+            with urllib.request.urlopen(req, timeout=120) as resp, partial.open('wb') as dst:
+                shutil.copyfileobj(resp, dst, 1 << 20)
+            got = sha256_file(partial)
+            if got != expected_sha256.lower():
+                partial.unlink(missing_ok=True)
+                raise ValueError(f'SHA-256 mismatch for {dest.name}: got {got}, expected {expected_sha256.lower()}')
+            partial.replace(dest)
+            return dest
+        except (OSError, urllib.error.URLError) as exc:
+            last_exc = exc
+            partial.unlink(missing_ok=True)
+    raise last_exc if last_exc is not None else OSError(f'Failed to download {url}')
+
+
+def write_install_readme(out_dir: Path, image_name: str) -> Path:
+    text = f"""OPPO Pad 4 Pro (OPD2409) / OnePlus Pad 2 Pro (OPD2413) — Windows 11 ARM64 USB Notes
+hardware_tested=false
+
+SAFETY RULES:
+- NEVER run `fastboot flash` on any partition. Only use `fastboot boot installer.img`.
+- Always back up GPT + boot_a + init_boot_a + vendor_boot_a + abl_a + abl_b first.
+- ALWAYS inspect your tablet's live GPT partition table in WinPE (`diskpart` -> `list disk` /
+  `list part`) and verify the exact `windows` NTFS partition number and size BEFORE running
+  any apply script. Never copy partition numbers from another tablet!
+
+STAGED FILES:
+- ErhaiPack/                  : Extracted driver pack (SM8750 / OPD2409 + OPD2413)
+- {image_name}                : User-supplied Windows 11 ARM64 image
+- EFI/Erhai/erhai-woa-uefi.*  : (optional) Verified WoA UEFI image + SHA-256 sidecar
+- SHA256SUMS.txt              : Digests of staged top-level files
+
+NEXT STEPS:
+1. Boot tablet into macOS installer (`fastboot boot installer.img`), select a layout containing
+   Windows (recommended: Windows >= 80-128 GiB), and finish macOS + ESP setup.
+2. Boot the tablet into the UniXNU touch menu and tap Windows -> WoaChainload.efi jumps to WoA UEFI.
+   (Missing \\EFI\\Microsoft\\Boot\\bootmgfw.efi is expected before first WinPE install.)
+3. Boot ARM64 WinPE (with UFS driver) from USB via WoA UEFI, verify the empty `windows` partition,
+   apply `{image_name}` (via INSTALL_WIN11.cmd or wimlib-imagex / DISM), install ErhaiPack drivers,
+   and confirm `\\EFI\\Microsoft\\Boot\\bootmgfw.efi` is created on the ESP.
+"""
+    p = out_dir / 'README-OPD2409-INSTALL.txt'
+    p.write_text(text)
+    return p
+
+
+def _parse_sha256_sidecar(path: Path) -> str | None:
+    m = re.search(r'\b([0-9a-fA-F]{64})\b', path.read_text(errors='ignore'))
+    return m.group(1).lower() if m else None
+
+
+def verify_esp(esp_dir: Path) -> dict:
+    """Validate a mounted macos_esp directory for 4-OS Windows chainloading readiness."""
+    checks: dict[str, dict] = {}
+    errors: list[str] = []
+
+    def check_file(rel: str, required: bool = True) -> Path | None:
+        p = esp_dir / rel
+        ok = p.is_file() and p.stat().st_size > 0
+        checks[rel] = {'exists': p.is_file(), 'size_bytes': p.stat().st_size if p.is_file() else 0, 'ok': ok}
+        if required and not ok:
+            errors.append(f'Missing or empty required ESP file: {rel}')
+        return p if ok else None
+
+    check_file('EFI/UniXNU/UniXNU.efi', required=True)
+    check_file('EFI/UniXNU/WoaChainload.efi', required=True)
+    menu_p = check_file('EFI/UniXNU/unixnu.toml', required=True)
+    if menu_p:
+        menu_txt = menu_p.read_text(errors='ignore')
+        has_win_id = bool(re.search(r'id\s*=\s*"windows"', menu_txt))
+        has_chain = 'WoaChainload.efi' in menu_txt
+        checks['unixnu.toml:windows_entry'] = {'has_id_windows': has_win_id, 'has_chainloader': has_chain,
+                                               'ok': has_win_id and has_chain}
+        if not (has_win_id and has_chain):
+            errors.append('EFI/UniXNU/unixnu.toml is missing id="windows" or WoaChainload.efi reference')
+
+    uefi_img = check_file('EFI/Erhai/erhai-woa-uefi.img', required=False)
+    uefi_fd = check_file('EFI/Erhai/woa-uefi.fd', required=False)
+    if not uefi_img and not uefi_fd:
+        errors.append('Neither EFI/Erhai/erhai-woa-uefi.img nor EFI/Erhai/woa-uefi.fd is present')
+    target_uefi = uefi_img or uefi_fd
+    sidecar = check_file('EFI/Erhai/erhai-woa-uefi.sha256', required=False)
+    if target_uefi and sidecar:
+        want = _parse_sha256_sidecar(sidecar)
+        got = sha256_file(target_uefi)
+        match = (want is not None and got == want)
+        checks['woa_uefi_sha256'] = {'expected': want, 'actual': got, 'ok': match}
+        if not match:
+            errors.append(f'SHA-256 mismatch for {target_uefi.name}: got {got}, expected {want}')
+
+    bootmgfw = check_file('EFI/Microsoft/Boot/bootmgfw.efi', required=False)
+    win_status = 'installed' if bootmgfw else 'pending_winpe_install'
+
+    return {
+        'esp_dir': str(esp_dir),
+        'ok': len(errors) == 0,
+        'windows_boot_status': win_status,
+        'errors': errors,
+        'checks': checks,
+        'hardware_tested': False,
+    }
+
+
+def cmd_inspect_image(args: argparse.Namespace) -> int:
+    report = inspect_windows_image(args.source, compute_sha256=not args.no_hash)
+    print(json.dumps(report, indent=2))
+    return 0 if report['valid_format'] and not report['arm64_warning'] else 2
+
+
+def cmd_fetch_woa_pack(args: argparse.Namespace) -> int:
+    out_dir: Path = args.out
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results = {}
+    for key, info in WOA_ASSETS.items():
+        dst = out_dir / info['filename']
+        download_verified(info['url'], dst, info['sha256'])
+        results[key] = {'path': str(dst), 'sha256': info['sha256'], 'size_bytes': dst.stat().st_size}
+    if args.extract_uefi:
+        img_out = out_dir / 'erhai-woa-uefi.img'
+        img_sha, member = extract_uefi_from_zip(
+            out_dir / WOA_ASSETS['uefi']['filename'], img_out, expected_sha256=WOA_ASSETS['uefi']['sha256']
+        )
+        (out_dir / 'erhai-woa-uefi.sha256').write_text(f'{img_sha}  erhai-woa-uefi.img\n')
+        results['extracted_uefi'] = {'path': str(img_out), 'member': member, 'sha256': img_sha}
+    print(json.dumps({'release': WOA_RELEASE_TAG, 'assets': results, 'hardware_tested': False}, indent=2))
+    return 0
+
+
+def cmd_prepare_usb(args: argparse.Namespace) -> int:
+    img_info = inspect_windows_image(args.image, compute_sha256=not args.dry_run)
+    if not img_info['valid_format']:
+        raise SystemExit(f"Unsupported or corrupt Windows image: {args.image} ({img_info['kind']})")
+    if img_info['arm64_warning']:
+        raise SystemExit(img_info['arm64_warning'])
+
+    drv_sha_want = None if args.allow_unverified_drivers else WOA_ASSETS['drivers']['sha256']
+    drv_sha_got = sha256_file(args.drivers_zip)
+    if drv_sha_want and drv_sha_got != drv_sha_want:
+        raise SystemExit(
+            f'Drivers zip SHA-256 mismatch: got {drv_sha_got}, expected {drv_sha_want} '
+            '(pass --allow-unverified-drivers only if you intentionally use a custom pack)'
+        )
+
+    uefi_sha_want = None if args.allow_unverified_uefi else WOA_ASSETS['uefi']['sha256']
+    uefi_sha_got = None
+    if args.uefi_zip:
+        uefi_sha_got = sha256_file(args.uefi_zip)
+        if uefi_sha_want and uefi_sha_got != uefi_sha_want:
+            raise SystemExit(f'UEFI zip SHA-256 mismatch: got {uefi_sha_got}, expected {uefi_sha_want}')
+
+    out_dir: Path = args.out
+    summary = {
+        'mode': 'dry-run' if args.dry_run else 'staged',
+        'out_dir': str(out_dir),
+        'image': img_info,
+        'drivers_zip_sha256': drv_sha_got,
+        'uefi_zip_sha256': uefi_sha_got,
+        'hardware_tested': False,
+    }
+    if args.dry_run:
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    extracted = safe_extract_zip(args.drivers_zip, out_dir / 'ErhaiPack', expected_sha256=drv_sha_want)
+    dst_img = out_dir / args.image.name
+    shutil.copy2(args.image, dst_img)
+
+    sums = [f"{img_info['sha256']}  {dst_img.name}"]
+    if args.uefi_zip:
+        uefi_out = out_dir / 'EFI/Erhai/erhai-woa-uefi.img'
+        uefi_img_sha, member = extract_uefi_from_zip(args.uefi_zip, uefi_out, expected_sha256=uefi_sha_want)
+        sidecar = out_dir / 'EFI/Erhai/erhai-woa-uefi.sha256'
+        sidecar.write_text(f'{uefi_img_sha}  erhai-woa-uefi.img\n')
+        summary['extracted_uefi'] = {'member': member, 'sha256': uefi_img_sha}
+        sums.append(f'{uefi_img_sha}  EFI/Erhai/erhai-woa-uefi.img')
+
+    readme = write_install_readme(out_dir, dst_img.name)
+    (out_dir / 'SHA256SUMS.txt').write_text('\n'.join(sums) + '\n')
+    summary['driver_files_extracted'] = len(extracted)
+    summary['readme'] = str(readme)
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_verify_esp(args: argparse.Namespace) -> int:
+    report = verify_esp(args.esp)
+    print(json.dumps(report, indent=2))
+    return 0 if report['ok'] else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    pi = sub.add_parser('inspect-image', help='Inspect user-supplied Windows ISO/WIM/ESD')
+    pi.add_argument('--source', type=Path, required=True)
+    pi.add_argument('--no-hash', action='store_true')
+    pi.set_defaults(func=cmd_inspect_image)
+
+    pf = sub.add_parser('fetch-woa-pack', help='Download SHA-256-verified WoA UEFI and driver zips')
+    pf.add_argument('--out', type=Path, required=True)
+    pf.add_argument('--extract-uefi', action='store_true')
+    pf.set_defaults(func=cmd_fetch_woa_pack)
+
+    pu = sub.add_parser('prepare-usb', help='Stage ErhaiPack + Windows image into USB output dir')
+    pu.add_argument('--image', type=Path, required=True)
+    pu.add_argument('--drivers-zip', type=Path, required=True)
+    pu.add_argument('--uefi-zip', type=Path, default=None)
+    pu.add_argument('--out', type=Path, required=True)
+    pu.add_argument('--dry-run', action='store_true')
+    pu.add_argument('--allow-unverified-drivers', action='store_true')
+    pu.add_argument('--allow-unverified-uefi', action='store_true')
+    pu.set_defaults(func=cmd_prepare_usb)
+
+    pv = sub.add_parser('verify-esp', help='Check mounted macos_esp for Windows chainload readiness')
+    pv.add_argument('--esp', type=Path, required=True)
+    pv.set_defaults(func=cmd_verify_esp)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

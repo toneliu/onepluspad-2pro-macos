@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../UefiMini.h"
 #include "../WoaImageParse.h"
 #include "../WoaSha256.h"
 #include "../WoaGunzip.h"
+#include "../WoaPreflight.h"
 
 static void put_le32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xffu);
@@ -115,6 +118,29 @@ static void test_negatives(void) {
     free(huge);
 }
 
+static void test_preflight_and_uefi_abi_offsets(void) {
+    assert(woa_bootmgfw_policy(0) == WOA_BOOTMGFW_MISSING_ALLOW_WINPE);
+    assert(woa_bootmgfw_policy(1) == WOA_BOOTMGFW_PRESENT);
+    assert(woa_should_abort_on_error(WOA_ERR_NONE) == 0);
+    for (int e = WOA_ERR_UEFI_MISSING; e <= WOA_ERR_EXIT_BS; ++e) {
+        assert(woa_should_abort_on_error((WoaPreflightError)e) == 1);
+        assert(strlen(woa_error_title((WoaPreflightError)e)) > 0);
+        assert(strlen(woa_error_hint((WoaPreflightError)e)) > 0);
+    }
+
+    /* Verify UEFI 2.x 64-bit ABI field offsets for ConIn, ConOut, and BootServices. */
+    assert(offsetof(EFI_SYSTEM_TABLE, FirmwareVendor) == 24);
+    assert(offsetof(EFI_SYSTEM_TABLE, ConIn) == 48);
+    assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64);
+    assert(offsetof(EFI_SYSTEM_TABLE, StdErr) == 80);
+    assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96);
+    assert(offsetof(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, ReadKeyStroke) == 8);
+    assert(offsetof(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, WaitForKey) == 16);
+    assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, OutputString) == 8);
+    assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, ClearScreen) == 48);
+    assert(sizeof(EFI_INPUT_KEY) == 4);
+}
+
 int main(void) {
     test_raw_fd();
     test_bootshim_plus_fd();
@@ -122,6 +148,7 @@ int main(void) {
     test_android_gzip_detect_and_gunzip_stored();
     test_sha256_nist_abc();
     test_negatives();
+    test_preflight_and_uefi_abi_offsets();
     printf("test_woa_image_parse: ALL PASSED\n");
     return 0;
 }

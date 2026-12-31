@@ -26,6 +26,7 @@ typedef UINT64   EFI_PHYSICAL_ADDRESS;
 #define EFI_ERROR_BIT          (1ULL << 63)
 #define EFI_ERROR(s)           (((INTN)(s)) < 0)
 #define EFI_BUFFER_TOO_SMALL   (EFI_ERROR_BIT | 5ULL)
+#define EFI_NOT_READY          (EFI_ERROR_BIT | 6ULL)
 #define EFI_NOT_FOUND          (EFI_ERROR_BIT | 14ULL)
 #define EFI_SECURITY_VIOLATION (EFI_ERROR_BIT | 26ULL)
 #define EFI_INVALID_PARAMETER  (EFI_ERROR_BIT | 2ULL)
@@ -52,11 +53,34 @@ typedef struct {
     UINT32 Reserved;
 } EFI_TABLE_HEADER;
 
+typedef struct {
+    UINT16 ScanCode;
+    CHAR16 UnicodeChar;
+} EFI_INPUT_KEY;
+
+typedef struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
+typedef EFI_STATUS (EFIAPI *EFI_INPUT_RESET)(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, BOOLEAN ExtendedVerification);
+typedef EFI_STATUS (EFIAPI *EFI_INPUT_READ_KEY)(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *This, EFI_INPUT_KEY *Key);
+struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL {
+    EFI_INPUT_RESET    Reset;
+    EFI_INPUT_READ_KEY ReadKeyStroke;
+    VOID              *WaitForKey;
+};
+
 typedef struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 typedef EFI_STATUS (EFIAPI *EFI_TEXT_STRING)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, const CHAR16 *String);
+typedef EFI_STATUS (EFIAPI *EFI_TEXT_CLEAR_SCREEN)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This);
 struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
-    VOID            *Reset;
-    EFI_TEXT_STRING  OutputString;
+    VOID                  *Reset;
+    EFI_TEXT_STRING        OutputString;
+    VOID                  *TestString;
+    VOID                  *QueryMode;
+    VOID                  *SetMode;
+    VOID                  *SetAttribute;
+    EFI_TEXT_CLEAR_SCREEN  ClearScreen;
+    VOID                  *SetCursorPosition;
+    VOID                  *EnableCursor;
+    VOID                  *Mode;
 };
 
 typedef struct _EFI_FILE_PROTOCOL EFI_FILE_PROTOCOL;
@@ -149,7 +173,7 @@ typedef struct {
     CHAR16                          *FirmwareVendor;
     UINT32                           FirmwareRevision;
     EFI_HANDLE                       ConsoleInHandle;
-    VOID                            *ConIn;
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *ConIn;
     EFI_HANDLE                       ConsoleOutHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
     EFI_HANDLE                       StandardErrorHandle;

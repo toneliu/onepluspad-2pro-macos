@@ -37,9 +37,11 @@ jobs:
             -o /tmp/test_boot_manager
           /tmp/test_boot_manager
 
-      - name: Run Windows multi-boot, menu, and layout Python unit tests
+      - name: Run Windows multi-boot, deploy CLI, UI invariant, and layout Python unit tests
         run: |
           python3 -m unittest discover -s tests/installer -p test_windows_layout.py -v
+          python3 -m unittest discover -s tests/installer -p test_woa_deploy.py -v
+          python3 -m unittest discover -s tests/installer -p test_ui_4os_invariants.py -v
           python3 -m unittest discover -s tests/installer -p test_install.py -k test_recorded_geometry_all_four_layouts -k test_update_layout_before_writes -v
           python3 -m py_compile \
             boot/menu/config.py \
@@ -48,6 +50,7 @@ jobs:
             tools/installer/setup_server.py \
             tools/installer/tablet.py \
             tools/installer/main.py \
+            tools/woa-deploy/deploy_win11_arm64.py \
             firmware/woa-chainload/build.py
 
       - name: Build freestanding AArch64 PE32+ WoaChainload.efi

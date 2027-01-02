@@ -1349,15 +1349,17 @@ def stage0(output, inputs, reboot_to_bootloader=False):
     print(target)
 
 
-def disk_capacity(layout, model, disk_sectors=None, android_gib=None, linux_gib=None):
+def disk_capacity(layout, model, disk_sectors=None, android_gib=None, linux_gib=None, windows_gib=None, winpe_gib=None):
     """The size in MiB of the system disk whose store fills the macos partition of an install layout on MODEL."""
     return runpy.run_path(str(REPO / 'tools/installer/layout.py'))['disk_capacity_mib'](
-        layout, model=model, disk_sectors=disk_sectors, android_gib=android_gib, linux_gib=linux_gib)
+        layout, model=model, disk_sectors=disk_sectors, android_gib=android_gib, linux_gib=linux_gib,
+        windows_gib=windows_gib, winpe_gib=winpe_gib)
 
 
 def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, development=False,
-           model=None, disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, cryptex_in_system=False,
-           update_only=False, prebuilt=None, installer_image=None):
+           model=None, disk_gib=512, disk_sectors=None, android_gib=None, linux_gib=None, windows_gib=None,
+           winpe_gib=None, cryptex_in_system=False, update_only=False, prebuilt=None, installer_image=None,
+           allow_fork_prebuilt=False):
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
     work = output / 'bundle-work'
@@ -1391,7 +1393,8 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
             print(f'    hydrate {prebuilt} -> {output}', flush=True)
         else:
             prebuilt_mod = runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))
-            host_tools = prebuilt_mod['hydrate'](prebuilt, inputs, output, globals())
+            host_tools = prebuilt_mod['hydrate'](prebuilt, inputs, output, globals(),
+                                                 allow_fork_prebuilt=allow_fork_prebuilt)
             child_env['APFS_PREBUILT_DIR'] = str(host_tools)
     else:
         child_env.pop('APFS_PREBUILT_DIR', None)
@@ -1416,14 +1419,17 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
     model = model or _layout_names()['DEFAULT_MODEL']
     size_args = (['--model', model, '--disk-sectors', str(sectors)] +
                  (['--android-gib', str(android_gib)] if android_gib is not None else []) +
-                 (['--linux-gib', str(linux_gib)] if linux_gib is not None else []))
+                 (['--linux-gib', str(linux_gib)] if linux_gib is not None else []) +
+                 (['--windows-gib', str(windows_gib)] if windows_gib is not None else []) +
+                 (['--winpe-gib', str(winpe_gib)] if winpe_gib is not None else []))
     step(f'Desktop with the system disk sized for the {layout} layout; up-to-date products are reused',
          python, __file__, 'desktop', '--inputs', inputs, '--output', output, '--esp', '--persistent-data',
          '--reset-after', 0, '--layout', layout, *size_args,
          *(['--recipe', recipe] if recipe else []), *(['--development'] if development else []),
          *(['--cryptex-in-system'] if cryptex_in_system else []))
     disk = volumes / 'disk.img'
-    size = disk_capacity(layout, model, disk_sectors=sectors, android_gib=android_gib, linux_gib=linux_gib)
+    size = disk_capacity(layout, model, disk_sectors=sectors, android_gib=android_gib, linux_gib=linux_gib,
+                         windows_gib=windows_gib, winpe_gib=winpe_gib)
     if dry_run:
         built = disk.stat().st_size >> 20 if disk.is_file() else None
         print(f'    System disk {size} MiB; the current one is {built} MiB: ' + ('reused' if built == size else 'rebuilt'), flush=True)
@@ -1431,12 +1437,12 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
     esp_stage = work / 'esp'
     has_linux = 'linux' in _layout_names()['LAYOUT_SYSTEMS'][layout]
     if not dry_run:
-        if esp_files:
-            shutil.copytree(esp_files, esp_stage)
         (esp_stage / 'EFI/UniXNU').mkdir(parents=True, exist_ok=True)
         efi_names = ('UniXNU.efi', 'Ext4Dxe.efi') if has_linux else ('UniXNU.efi',)
         for name in efi_names:
             shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
+        if esp_files:
+            shutil.copytree(esp_files, esp_stage, dirs_exist_ok=True)
     title = 'Update bundle (skip disk.sparse, disk-header.sparse, esp.fat and unixnu.toml)' if update_only else 'Install bundle'
     step(title, python, REPO / 'tools/installer-pack', *(['--update-only'] if update_only else []),
          '--installer-image', installer_image, '--disk', disk, '--payload', payload,
@@ -1513,6 +1519,10 @@ def main():
                         help='Android userdata allocation in GiB (default: board minimum)')
     parser.add_argument('--linux-gib', type=int,
                         help='total Linux (linux_rootfs + linux_data) allocation in GiB (default: 50/50 split)')
+    parser.add_argument('--windows-gib', type=int,
+                        help='Windows NTFS allocation in GiB (default: board minimum or split)')
+    parser.add_argument('--winpe-gib', type=int,
+                        help='optional internal FAT32 WinPE partition in GiB (>= 4)')
     parser.add_argument('--esp-files', type=Path, help='bundle: extra shared ESP file tree')
     parser.add_argument('--installer-image', type=Path, metavar='FILE',
                         help='bundle: the RAM environment tools/install works in, sealed to fill boot_a, of a board with its own')
@@ -1521,6 +1531,8 @@ def main():
     parser.add_argument('--update-only', action='store_true', help='bundle: package only the files for tools/install update')
     parser.add_argument('--prebuilt', metavar='DIR|URL|auto',
                         help='bundle: use verified prebuilt release archives instead of compiling XNU/drivers/graphics (no Xcode/KDK needed)')
+    parser.add_argument('--allow-fork-prebuilt', action='store_true',
+                        help='bundle: allow reusing upstream prebuilt archives when only fork-customized components differ')
     parser.add_argument('--from-source', action='store_true',
                         help='bundle: compile every component locally from source (default when --prebuilt is omitted)')
     parser.add_argument('--dist', type=Path, help='prebuilt: output directory for prebuilt release archives and manifest')
@@ -1568,6 +1580,8 @@ def main():
         parser.error('--update-only requires bundle without --esp-files')
     if args.prebuilt is not None and args.from_source:
         parser.error('--prebuilt and --from-source are mutually exclusive')
+    if args.allow_fork_prebuilt and args.prebuilt is None:
+        parser.error('--allow-fork-prebuilt requires --prebuilt')
     if (args.prebuilt is not None or args.from_source) and args.target != 'bundle':
         parser.error('--prebuilt and --from-source require bundle')
     if args.prebuilt is not None and args.development:
@@ -1582,7 +1596,8 @@ def main():
         parser.error('--reboot-to-bootloader requires stage0')
     sectors = args.disk_sectors or layout_mod['DISK_PRESETS'][args.disk_gib]
     data_size = (disk_capacity(args.layout, args.model, disk_sectors=sectors, android_gib=args.android_gib,
-                               linux_gib=args.linux_gib) if args.layout else args.disk_size_mib or 102400)
+                               linux_gib=args.linux_gib, windows_gib=args.windows_gib,
+                               winpe_gib=args.winpe_gib) if args.layout else args.disk_size_mib or 102400)
     output = args.output.resolve()
     if output.is_relative_to(REPO):
         parser.error('Build outside the source repository to keep Apple and stock files local')
@@ -1608,8 +1623,10 @@ def _dispatch(args, output, inputs, mode, data_size):
         bundle(output, inputs, args.layout, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development, update_only=args.update_only,
                model=args.model, disk_gib=args.disk_gib, disk_sectors=args.disk_sectors,
-               android_gib=args.android_gib, linux_gib=args.linux_gib, cryptex_in_system=args.cryptex_in_system,
-               prebuilt=args.prebuilt, installer_image=args.installer_image and args.installer_image.resolve())
+               android_gib=args.android_gib, linux_gib=args.linux_gib, windows_gib=args.windows_gib,
+               winpe_gib=args.winpe_gib, cryptex_in_system=args.cryptex_in_system,
+               prebuilt=args.prebuilt, installer_image=args.installer_image and args.installer_image.resolve(),
+               allow_fork_prebuilt=args.allow_fork_prebuilt)
         return
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':

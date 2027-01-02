@@ -406,7 +406,7 @@ def mkfs_winpe(first, device):
 
 
 def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_lba=None,
-                android_gib=None, linux_gib=None, windows_gib=None):
+                android_gib=None, linux_gib=None, windows_gib=None, winpe_gib=None):
     """The size of the macos partition an install layout gives MODEL with a disk of DISK_SECTORS, in bytes."""
     need(model in VARIANTS, f'Unknown model {model}; known: {", ".join(VARIANTS)}')
     sectors = CFG['disk_sectors'] if disk_sectors is None else disk_sectors
@@ -414,7 +414,8 @@ def macos_bytes(layout, *, model=DEFAULT_MODEL, disk_sectors=None, last_usable_l
     parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], '') for p in protected(model)]
     parts.append(Partition(15, parts[-1].last + 1, last, 'userdata', ANDROID, ''))
     table = Table(sectors, last, '', parts)
-    return plan(table, layout, 0, android_gib=android_gib, linux_gib=linux_gib, windows_gib=windows_gib).part(MACOS_NAME).size
+    return plan(table, layout, 0, android_gib=android_gib, linux_gib=linux_gib,
+                windows_gib=windows_gib, winpe_gib=winpe_gib).part(MACOS_NAME).size
 
 
 def disk_capacity_mib(layout, **sizes):

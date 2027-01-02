@@ -767,10 +767,16 @@ def resolve_source(source, inputs):
     return cache_dir
 
 
-def _check_manifest_compatibility(manifest, build):
+FORK_ALLOWED_PREBUILT_KEYS = frozenset({
+    'drivers', 'boot_parts', 'firmware_esp', 'stage0', 'installer', 'utilities',
+})
+
+
+def _check_manifest_compatibility(manifest, build, *, allow_fork_prebuilt=False):
     want_ver = (REPO / 'VERSION').read_text().strip()
     want_comp = expected_components(build)
     mismatches = []
+    skipped = []
     if manifest.get('version') != want_ver:
         mismatches.append(f'version: prebuilt={manifest.get("version")!r}, checkout={want_ver!r}')
     if manifest.get('container_image') != build['PIN']['container']['image']:
@@ -781,18 +787,30 @@ def _check_manifest_compatibility(manifest, build):
     got_comp = manifest.get('components', {})
     for key, expected in want_comp.items():
         actual = got_comp.get(key)
+        differs = False
+        message = None
         if key == 'drivers' and isinstance(actual, dict):
             bad_groups = sorted(g for g in expected if actual.get(g) != expected[g])
             if bad_groups or set(actual) != set(expected):
-                mismatches.append(f'drivers: mismatch in {bad_groups or sorted(set(actual) ^ set(expected))}')
+                differs = True
+                message = f'drivers: mismatch in {bad_groups or sorted(set(actual) ^ set(expected))}'
         elif actual != expected:
-            mismatches.append(f'{key}: prebuilt differs from this checkout')
+            differs = True
+            message = f'{key}: prebuilt differs from this checkout'
+        if differs:
+            if allow_fork_prebuilt and key in FORK_ALLOWED_PREBUILT_KEYS:
+                skipped.append(message)
+            else:
+                mismatches.append(message)
     if mismatches:
         raise ValueError(
             'Prebuilt release does not match this repository checkout:\n  - '
             + '\n  - '.join(mismatches)
             + '\nUse the matching release tag, or rebuild locally with --from-source.'
         )
+    if skipped:
+        print(f'==> Fork prebuilt mode: reusing upstream v{want_ver} for ' + '; '.join(skipped), flush=True)
+    return want_comp
 
 
 def _write_install_tar(root, entries, dest_tar):
@@ -841,15 +859,15 @@ def unpack(dist, output):
                        output / 'rotate/install.tar')
 
 
-def hydrate(source, inputs, output, build):
+def hydrate(source, inputs, output, build, *, allow_fork_prebuilt=False):
     """Download (if needed), verify, and unpack prebuilt archives into output with valid build stamps."""
     output, inputs = Path(output).resolve(), Path(inputs).resolve()
     output.mkdir(parents=True, exist_ok=True)
     dist = resolve_source(source, inputs)
     manifest = verify_clean_prebuilt(dist)
-    _check_manifest_compatibility(manifest, build)
+    want_comp = _check_manifest_compatibility(manifest, build, allow_fork_prebuilt=allow_fork_prebuilt)
 
-    comp = manifest['components']
+    comp = want_comp if allow_fork_prebuilt else manifest['components']
     unpack(dist, output)
     (output / 'ram-installer').mkdir(exist_ok=True)
     shutil.copyfile(dist / INSTALLER_NAME, output / 'ram-installer/installer.img')

@@ -149,6 +149,27 @@ class TestWindowsMultiBoot(unittest.TestCase):
                                                 installer_url='https://example.invalid/installer.img')
             self.assertEqual(len({base, with_efi, with_unixnu, with_url, with_all}), 5)
 
+    def test_installed_layout_and_modes_recognize_windows_macos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            fake_boot = tmp_dir / 'live-boot_a.img'
+            fake_boot.write_bytes(b'BOOT')
+            for existing, expected_layout in (
+                ('windows-macos', 'android-macos-windows'),
+                ('linux-windows-macos', 'android-linux-macos-windows'),
+            ):
+                inst = object.__new__(tablet.TabletInstaller)
+                inst.existing = existing
+                inst.work = tmp_dir
+                inst.inspect_boot = mock.MagicMock(return_value=(None, {'have_android': True}))
+                inst.can_give = mock.MagicMock(return_value=None)
+                self.assertEqual(inst.installed_layout(), expected_layout)
+                esp = {'version': {'version': '1.3.0'}, 'identity': b'id', 'state': None, 'android': True}
+                found_modes = inst.modes(esp)
+                self.assertIn('deploy-windows', found_modes)
+                self.assertIn('update', found_modes)
+                self.assertIn('reinstall-macos', found_modes)
+
 
 if __name__ == '__main__':
     unittest.main()

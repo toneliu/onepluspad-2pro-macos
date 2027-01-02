@@ -461,7 +461,7 @@ class TabletInstaller(main.Installer):
 
     def installed_layout(self):
         """The layout installed now, from the GPT and boot_a, or None when macOS is not installed."""
-        if self.existing not in ('macos', 'linux-macos'):
+        if not (self.existing and self.existing.endswith('macos')):
             return None
         boot = self.work / 'live-boot_a.img'
         if not boot.is_file():

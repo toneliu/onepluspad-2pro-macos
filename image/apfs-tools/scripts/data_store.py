@@ -96,16 +96,18 @@ class Store:
         of pages present."""
         with open(self.path, 'rb') as handle:
             fd = handle.fileno()
+            seek_data = getattr(os, 'SEEK_DATA', 3)
+            seek_hole = getattr(os, 'SEEK_HOLE', 4)
             base, end = self.window(), self.window() + self.pages * PAGE
             at = base
             while at < end:
                 try:
-                    start = os.lseek(fd, at, os.SEEK_DATA)
+                    start = os.lseek(fd, at, seek_data)
                 except OSError:
                     break
                 if start >= end:
                     break
-                stop = min(os.lseek(fd, start, os.SEEK_HOLE), end)
+                stop = min(os.lseek(fd, start, seek_hole), end)
                 for index in range((start - base) // PAGE, (stop - base + PAGE - 1) // PAGE):
                     self.map[2 * PAGE + index // 8] |= 1 << (index % 8)
                 at = stop

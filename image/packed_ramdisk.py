@@ -110,12 +110,14 @@ def data_ranges(stream, logical):
     import errno
     import os
     fd = stream.fileno()
+    seek_data = getattr(os, 'SEEK_DATA', 3)
+    seek_hole = getattr(os, 'SEEK_HOLE', 4)
     position = 0
     while position < logical:
         here = os.lseek(fd, 0, os.SEEK_CUR)
         try:
-            start = os.lseek(fd, position, os.SEEK_DATA)
-            end = min(os.lseek(fd, start, os.SEEK_HOLE), logical)
+            start = os.lseek(fd, position, seek_data)
+            end = min(os.lseek(fd, start, seek_hole), logical)
         except OSError as error:
             if error.errno == errno.ENXIO:   # lseek(2): no data at or after the position
                 return

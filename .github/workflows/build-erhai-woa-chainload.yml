@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - feat/erhai-windows-multiboot
+      - feat/erhai-v1.3.0-windows-multiboot
 
 permissions:
   contents: read
@@ -140,11 +141,11 @@ jobs:
           name: erhai-win-unixnu-efi
           path: build/woa
 
-      - name: Fetch upstream v1.1.0 PREBUILT-SHA256SUMS
+      - name: Fetch upstream v1.3.0 PREBUILT-SHA256SUMS
         run: |
           mkdir -p build/inputs build/installer-out
           curl -fsSL \
-            "https://github.com/yzddmr6/onepluspad-2pro-macos/releases/download/v1.1.0/PREBUILT-SHA256SUMS" \
+            "https://github.com/yzddmr6/onepluspad-2pro-macos/releases/download/v1.3.0/PREBUILT-SHA256SUMS" \
             -o build/PREBUILT-SHA256SUMS
           cat build/PREBUILT-SHA256SUMS
 
@@ -165,7 +166,7 @@ jobs:
             --prebuilt-sums build/PREBUILT-SHA256SUMS \
             --woa-chainload build/woa/WoaChainload.efi \
             --woa-unixnu-efi build/woa/UniXNU.efi \
-            --installer-url "https://github.com/toneliu/onepluspad-2pro-macos/releases/download/v1.1.0-win/installer.img"
+            --installer-url "https://github.com/toneliu/onepluspad-2pro-macos/releases/download/v1.3.0-win/installer.img"
 
       - name: Verify installer.img contents
         run: |

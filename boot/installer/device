@@ -22,7 +22,8 @@ sdam_nvmem() {
 
 # The number of the partition named $1 now: the by-partlabel links are of the table this session started with.
 number() {
-    n=$(sgdisk --print "$DISK" | awk -v name="$1" '$NF == name {print $1}')
+    n=$(sgdisk --print "$DISK" |
+        awk -v name="$1" '{n = $1} sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[0-9.]+ [A-Za-z]+ +[0-9A-F]+  /, "") && $0 == name {print n}')
     [ -n "$n" ] && echo "$n"
 }
 
@@ -61,6 +62,18 @@ inspect)
     echo MOUNTS
     cat /proc/mounts
     ;;
+shrink-ext4)
+    e2fsck -f -p "$2" || [ $? -eq 1 ]
+    # It can take longer than init lets a session go without a mark.
+    resize2fs "$2" "$3" &
+    while kill -0 $! 2>/dev/null; do installer-mark; sleep 1; done
+    wait $!
+    ;;
+write-table)
+    shift
+    blockdev --setrw "$DISK"
+    python3 /opt/erhai/src/tools/installer/gpt_write.py "$DISK" "$@"
+    ;;
 boot-info)
     # The table of some model may lack one of the bootloader's.
     for name in $BOOT $BOOTLOADER; do
@@ -83,10 +96,10 @@ android-archive)
     trap - EXIT
     ;;
 sensors)
-    # This tablet's sensor registry and SoC identity, for its sensor pack. persist is mounted
-    # read-only without journal replay; only sensors/registry leaves it. The steps run in a worker
-    # whose output goes to a file; a step that fails or hangs (even in uninterruptible sleep) ends
-    # this operation within 60 seconds, and the installer goes on without the pack.
+    # This tablet's sensor registry, its speakers' factory calibration where the board has one, and its SoC
+    # identity, for its sensor pack. persist is mounted read-only without journal replay; nothing else
+    # leaves it. The steps run in a worker whose output goes to a file; a step that fails or hangs (even in
+    # uninterruptible sleep) ends this operation within 60 seconds, and the installer goes on without the pack.
     rm -rf /run/sensors; mkdir -p /run/sensors /run/persist
     (
         [ -e /sys/devices/soc0/soc_id ] || insmod /lib/modules/socinfo.ko
@@ -97,7 +110,8 @@ sensors)
         done
         blockdev --setro /dev/disk/by-partlabel/persist
         mount -t ext4 -o ro,noload /dev/disk/by-partlabel/persist /run/persist
-        tar -C /run/persist -cf /run/sensors/persist.tar sensors/registry || { umount /run/persist; exit 1; }
+        speakers=$(cd /run/persist && ls media/aw_cali.bin media/aw_cali_f0.bin 2>/dev/null) || :
+        tar -C /run/persist -cf /run/sensors/persist.tar sensors/registry $speakers || { umount /run/persist; exit 1; }
         umount /run/persist
     ) >/run/sensors/report 2>&1 &
     worker=$!
@@ -131,13 +145,17 @@ clear-boot-state)
 clear-guard)
     write_guard ''
     ;;
+fail-guard)
+    # A guard record (sequence 1) with boot_bin at 2: BOOT.PREV.BIN starts next (boot/guard/boot_guard.h).
+    write_guard '\102\107\122\104\001\000\000\000\001\000\000\000\000\002\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\265\275\370\326'
+    ;;
 set-next-boot)
     # One-shot request [target, ~target] at SDAM_OFFSET+0..+1 (boot/stage0/handoff.h).
     case "${2:-}" in
         android) val='\001'; inv='\376'; want='Af4=' ;;
         macos)   val='\002'; inv='\375'; want='Av0=' ;;
         linux)   val='\003'; inv='\374'; want='A/w=' ;;
-        menu)    val='\004'; inv='\373'; want='BPs=' ;;
+        update)  val='\006'; inv='\371'; want='Bvk=' ;;
         *) echo "Unknown next-boot target: ${2:-}" >&2; exit 1 ;;
     esac
     nv=$(sdam_nvmem) || { echo 'PMIC SDAM2 nvmem not found' >&2; exit 1; }

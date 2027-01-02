@@ -5,13 +5,14 @@
 //   - Disjoint 16-bit mgmt/data TX desc_id namespaces (0x8001..0xbffe, 0xc001..0xfffe) & 8-slot DMA pool,
 //   - Periodic PSF/MIF sync template transmission with live PhyTxTime/TargetTxTime stamping,
 //   - STA-mode 6-slot WMI Data TX (WCN7860 WMI_VDEV_TYPE_STA single-peer AWDL VDEV),
-//   - Deterministic VDEV 1 bringup, channel switch, per-radio HTT RX filter management, and teardown
+//   - Deterministic VDEV 1 bringup, per-radio HTT RX filter management, and teardown, which a new address or channel takes too
 //     (VDEV_DOWN -> VDEV_STOP -> VDEV_STOPPED -> PEER_FLUSH_TIDS -> PEER_DELETE -> VDEV_DELETE -> DELETE_RESP).
 #pragma once
 #include <stdint.h>
 #include "Sm8750WifiRadio.h"
 #include "WifiAssoc.h"
 #include "WifiAwdlFrame.h"
+#include "WifiDot11.h"
 #include "WifiDp.h"
 #include "WifiHtt.h"
 #include "WifiHw.h"
@@ -131,9 +132,6 @@ enum class AwdlState : uint8_t {
   WaitingStartResp,
   FinishingUp,
   Running,
-  SwitchingDown,
-  WaitingSwitchStop,
-  WaitingSwitchStart,
   TeardownPeers,
   TeardownVdevStop,
   WaitingTeardownStop,
@@ -467,16 +465,63 @@ struct WifiAwdlBridge {
   // ---- Ladder-side queries & event hooks ----
   bool rxActive() const { return state == AwdlState::Running && vdevUp; }
   bool rxFilterDirty() const { return rxFilterMask != 0u; }
+  bool hasDesiredSelfMac() const
+  {
+    uint8_t macOr = 0;
+    for (unsigned i = 0; i < 6; ++i) macOr |= desiredSelfMac[i];
+    return macOr != 0;
+  }
+  bool hasActionSlot() const { return allocActionSlot() >= 0; }
+  bool hasDataSlot() const { return allocDataSlot() >= 0; }
+  // Minimum 40 B vendor AWDL Action frame (24 B 802.11 mgmt + 16 B fixed AWDL header; WifiAwdlFrame.h:276-277).
+  bool validTemplateLen(uint32_t len) const
+  {
+    return len >= 40u && len <= kAwdlMgmtBufBytes && len <= sizeof txScratch;
+  }
   // Off is left for a bring-up, now or after the back-off.
   bool bringupDue() const
   {
     return radioReady && dmaReady && desiredEnabled && !shuttingDown && !vdevDeleteStuck &&
            bringupFailures < kAwdlMaxBringupFailures;
   }
-  // The queues say nothing here: only a running vdev empties them, and step() drops them when none is coming.
+  // Before peerHeard enables rxFilterMask (kHttErrDst), action frames and TX completions arrive over CE (MSI) and
+  // scheduled sync/retry/timeout deadlines sleep until nextWakeMs().
   bool needsFastWake() const
   {
-    return state != AwdlState::Off || bringupDue() || rxFilterMask != 0u || mgmtInFlight > 0 || dataWmiInFlight > 0;
+    if (state == AwdlState::Running) {
+      return !desiredEnabled || shuttingDown || peerHeard || rxFilterMask != 0u || configDirty ||
+             peerCmdCount > 0 || (actionCount > 0 && hasActionSlot()) || (dataCount > 0 && hasDataSlot());
+    }
+    if (state == AwdlState::Off) {
+      return (bringupDue() && bringupBackoffUntilMs == 0 && hasDesiredSelfMac()) || rxFilterMask != 0u;
+    }
+    return true;
+  }
+  // Earliest scheduled deadline in ms, or 0 when none is armed (floor >= 1u as in Sm8750Wifi.cpp waitFrom).
+  uint64_t nextWakeMs(uint64_t nowMs) const
+  {
+    const uint64_t nowFloor = nowMs ? nowMs : 1u;
+    uint64_t earliest = 0;
+    auto consider = [&](uint64_t due) {
+      const uint64_t clamped = due > nowFloor ? due : nowFloor;
+      if (!earliest || clamped < earliest) earliest = clamped;
+    };
+    if (state == AwdlState::Off && bringupDue() && hasDesiredSelfMac() && bringupBackoffUntilMs != 0)
+      consider(bringupBackoffUntilMs);
+    if (state == AwdlState::Running && desiredEnabled && !shuttingDown && desiredSyncEnabled && hasActionSlot()) {
+      if (validTemplateLen(syncTemplateLen)) consider(nextSyncTxMs);
+      if (validTemplateLen(mifTemplateLen)) consider(nextMifTxMs);
+    }
+    for (uint32_t i = 0; i < kAwdlMgmtBufCount; ++i) {
+      const AwdlMgmtSlot &s = mgmtSlots[i];
+      if (!s.busy) continue;
+      if (s.retryWait) {
+        if (state == AwdlState::Running) consider(s.retryAtMs);
+      } else if (!s.orphaned) {
+        consider(s.sentAtMs + kAwdlMgmtSlotTimeoutMs);
+      }
+    }
+    return earliest;
   }
 
   AwdlRxFilter rxFilter() const
@@ -757,15 +802,9 @@ struct WifiAwdlBridge {
     case AwdlState::Off: {
       // Retry restoring FP-only HTT RX filters per radio if teardown could not send both commands.
       if (rxFilterMask != 0u) syncRxFilter(io, false);
-      if (!bringupDue() || nowMs < bringupBackoffUntilMs) return;
-      uint8_t macOr = 0;
-      for (unsigned i = 0; i < 6; ++i) macOr |= desiredSelfMac[i];
-      if (!macOr) return;
+      if (!bringupDue() || nowMs < bringupBackoffUntilMs || !hasDesiredSelfMac()) return;
       macCopy(activeSelfMac, desiredSelfMac);
       macCopy(activeBssid, desiredBssid);
-      activeFreq = desiredFreq;
-      activeChannel = desiredChannel;
-      activeBwMhz = desiredBwMhz;
       activeVdevType = kWmiVdevTypeStation;
       configDirty = false;
       enterState(AwdlState::CreatingVdev, nowMs);
@@ -832,7 +871,10 @@ struct WifiAwdlBridge {
       }
       startRespSeen = false;
       startRespStatus = 0;
-      if (!sendVdevStart(io, activeFreq, activeChannel, activeBwMhz, false)) {
+      activeFreq = desiredFreq;
+      activeChannel = desiredChannel;
+      activeBwMhz = desiredBwMhz;
+      if (!sendVdevStart(io, activeFreq, activeChannel, activeBwMhz)) {
         if (stepTimedOut(nowMs)) failBringup(AwdlState::TeardownBssPeer, nowMs);
         return;
       }
@@ -906,16 +948,11 @@ struct WifiAwdlBridge {
       if (peerHeard && rxFilterMask != kAwdlRxFilterAllRadios) syncRxFilter(io, true);
       if (configDirty) {
         configDirty = false;
-        const bool macOrBssChanged = !macEquals(activeSelfMac, desiredSelfMac) || !macEquals(activeBssid, desiredBssid);
-        if (macOrBssChanged) {
+        // The peer's rates are its association's, made for one band: a new channel needs a new link as a new address does,
+        // as in ath12k_mac_station_remove (mac.c), where a station leaves with vdev down, vdev stop and peer delete.
+        if (!macEquals(activeSelfMac, desiredSelfMac) || !macEquals(activeBssid, desiredBssid) ||
+            desiredFreq != activeFreq || desiredBwMhz != activeBwMhz) {
           enterState(AwdlState::TeardownPeers, nowMs);
-          return;
-        }
-        if (desiredFreq != activeFreq || desiredBwMhz != activeBwMhz) {
-          activeFreq = desiredFreq;
-          activeChannel = desiredChannel;
-          activeBwMhz = desiredBwMhz;
-          enterState(AwdlState::SwitchingDown, nowMs);
           return;
         }
       }
@@ -925,74 +962,6 @@ struct WifiAwdlBridge {
       if (!wmiUsed) wmiUsed = maybeSendMifTemplate(io, nowMs, hostUs);
       if (!wmiUsed) wmiUsed = maybeSendSyncTemplate(io, nowMs, hostUs);
       drainData(io, nowMs, wmiUsed);
-      break;
-    }
-
-    case AwdlState::SwitchingDown: {
-      WmiWriter w;
-      if (subStep == 0) {
-        const uint32_t n = assocBuildVdevDown(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId);
-        if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) {
-          if (stepTimedOut(nowMs)) enterState(AwdlState::TeardownPeers, nowMs);
-          return;
-        }
-        vdevUp = false;
-        stats.vdev_up = 0;
-        subStep = 1;
-        stateEnteredMs = nowMs;
-        return;
-      }
-      stopEvtSeen = false;
-      const uint32_t n = assocBuildVdevStop(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId);
-      if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) {
-        if (stepTimedOut(nowMs)) enterState(AwdlState::TeardownPeers, nowMs);
-        return;
-      }
-      enterState(AwdlState::WaitingSwitchStop, nowMs);
-      break;
-    }
-
-    case AwdlState::WaitingSwitchStop: {
-      if (!stopEvtSeen) {
-        if (!stepTimedOut(nowMs)) return;
-        enterState(AwdlState::TeardownPeers, nowMs);
-        return;
-      }
-      startRespSeen = false;
-      startRespStatus = 0;
-      if (!sendVdevStart(io, activeFreq, activeChannel, activeBwMhz, false)) {
-        if (stepTimedOut(nowMs)) enterState(AwdlState::TeardownPeers, nowMs);
-        return;
-      }
-      vdevStopConfirmed = false;
-      ++stats.vdev_restarts;
-      enterState(AwdlState::WaitingSwitchStart, nowMs);
-      break;
-    }
-
-    case AwdlState::WaitingSwitchStart: {
-      if (!startRespSeen) {
-        if (!stepTimedOut(nowMs)) return;
-        stats.last_start_status = kAwdlTxReasonTimeout;
-        enterState(AwdlState::TeardownPeers, nowMs);
-        return;
-      }
-      stats.last_start_status = startRespStatus;
-      if (startRespStatus != kWmiVdevStartOk) {
-        enterState(AwdlState::TeardownPeers, nowMs);
-        return;
-      }
-      WmiWriter w;
-      const uint32_t n = assocBuildVdevUp(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId, 1u, activeBssid);
-      if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) {
-        if (stepTimedOut(nowMs)) enterState(AwdlState::TeardownPeers, nowMs);
-        return;
-      }
-      vdevUp = true;
-      stats.vdev_up = 1;
-      stats.freq_mhz = activeFreq;
-      enterState(AwdlState::Running, nowMs);
-      if (io.onChannelChanged) io.onChannelChanged(io.ctx, activeFreq, activeChannel, activeBwMhz);
       break;
     }
 
@@ -1255,30 +1224,33 @@ struct WifiAwdlBridge {
       return false;
     }
     const uint32_t slotCount = reoqDma.bytes / kAwdlReoqBytes;
-    const uint32_t off = (slotCount ? (reoqSlotIdx % slotCount) : 0u) * kAwdlReoqBytes;
     if (subStep == 1) {
+      const uint32_t off = reoqSlotIdx * kAwdlReoqBytes;
       reoQueueInit(reoqDma.va + off, 0, 1, 0);
       dmaWmb();
       const uint32_t n =
           assocBuildReorderQueueSetup(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId, activeBssid, 0, reoqDma.bus + off, 1);
       if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) return false;
+      // The QoS address has been submitted, even if non-QoS setup never posts.
+      reoqSlotIdx = (reoqSlotIdx + 1u) % slotCount;
       subStep = 2;
       return false;
     }
     if (subStep == 2) {
+      const uint32_t slot = reoqSlotIdx ? reoqSlotIdx - 1u : slotCount - 1u;
+      const uint32_t off = slot * kAwdlReoqBytes;
       reoQueueInit(reoqDma.va + off + kReoQueueQosBytes, kStaNonQosTid, 1, 0);
       dmaWmb();
       const uint32_t n = assocBuildReorderQueueSetup(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId, activeBssid,
                                                      kStaNonQosTid, reoqDma.bus + off + kReoQueueQosBytes, 1);
       if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) return false;
-      if (slotCount) reoqSlotIdx = (reoqSlotIdx + 1u) % slotCount;
       subStep = 3;
       return false;
     }
     return true;
   }
 
-  bool sendVdevStart(const AwdlBridgeIo &io, uint32_t freqMhz, uint8_t ch, uint8_t bwMhz, bool restart)
+  bool sendVdevStart(const AwdlBridgeIo &io, uint32_t freqMhz, uint8_t ch, uint8_t bwMhz)
   {
     VdevStart st;
     st.vdevId = kAwdlVdevId;
@@ -1306,7 +1278,7 @@ struct WifiAwdlBridge {
       st.allowHt = true;
     }
     WmiWriter w;
-    const uint32_t n = assocBuildVdevStartEx(w, wmiScratch, sizeof wmiScratch, st, restart);
+    const uint32_t n = assocBuildVdevStart(w, wmiScratch, sizeof wmiScratch, st);
     return n && io.sendWmi(io.ctx, wmiScratch, n) == 1;
   }
 
@@ -1328,7 +1300,7 @@ struct WifiAwdlBridge {
     const bool is5g = freqMhz >= 4900;
     static constexpr uint8_t kRates5g[8] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
     static constexpr uint8_t kRates2g[8] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x18, 0x30, 0x6c};
-    for (unsigned i = 0; i < 8; ++i) pa.legacyRates[i] = is5g ? kRates5g[i] : kRates2g[i];
+    for (unsigned i = 0; i < 8; ++i) pa.legacyRates[i] = dot11RateForFirmware(is5g ? kRates5g[i] : kRates2g[i]);
     pa.legacyRateCount = 8;
     const uint32_t c80 = is5g && bwMhz >= 80 ? awdlCenter80OfChannel(ch) : 0u;
     if (is5g && c80) {
@@ -1392,14 +1364,14 @@ struct WifiAwdlBridge {
     return false;
   }
 
-  int allocActionSlot()
+  int allocActionSlot() const
   {
     for (uint32_t i = 0; i < kAwdlActionSlotCount; ++i)
       if (!mgmtSlots[i].busy && mgmtSlots[i].dma.va) return int(i);
     return -1;
   }
 
-  int allocDataSlot()
+  int allocDataSlot() const
   {
     for (uint32_t i = kAwdlActionSlotCount; i < kAwdlMgmtBufCount; ++i)
       if (!mgmtSlots[i].busy && mgmtSlots[i].dma.va) return int(i);
@@ -1551,8 +1523,7 @@ struct WifiAwdlBridge {
 
   bool maybeSendMifTemplate(const AwdlBridgeIo &io, uint64_t nowMs, uint64_t hostUs)
   {
-    if (!desiredSyncEnabled || mifTemplateLen < 40 || nowMs < nextMifTxMs) return false;
-    if (mifTemplateLen > kAwdlMgmtBufBytes || mifTemplateLen > sizeof txScratch) return false;
+    if (!desiredSyncEnabled || !validTemplateLen(mifTemplateLen) || nowMs < nextMifTxMs) return false;
     __builtin_memcpy(txScratch, mifTemplate, mifTemplateLen);
     macCopy(txScratch + 10, activeSelfMac);
     macCopy(txScratch + 16, activeBssid);
@@ -1567,8 +1538,7 @@ struct WifiAwdlBridge {
 
   bool maybeSendSyncTemplate(const AwdlBridgeIo &io, uint64_t nowMs, uint64_t hostUs)
   {
-    if (!desiredSyncEnabled || syncTemplateLen < 40 || nowMs < nextSyncTxMs) return false;
-    if (syncTemplateLen > kAwdlMgmtBufBytes || syncTemplateLen > sizeof txScratch) return false;
+    if (!desiredSyncEnabled || !validTemplateLen(syncTemplateLen) || nowMs < nextSyncTxMs) return false;
     __builtin_memcpy(txScratch, syncTemplate, syncTemplateLen);
     macCopy(txScratch + 10, activeSelfMac);
     macCopy(txScratch + 16, activeBssid);

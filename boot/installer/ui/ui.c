@@ -39,13 +39,15 @@ enum {
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
-    S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
-    S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
-    S_CHANGE_NETWORK, S_STOPPING_DOWNLOAD,
-    S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
+    S_CONFIRM_TITLE, S_CONFIRM_SIZES, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
+    S_SIZES, S_CHANGE, S_NO_WAY_BACK, S_GOES_ON, S_LINUX_LATER, S_MINUTES, S_SOURCE, S_SOURCE_AUTO, S_RELAYS_OK, S_RELAYS_RISK, S_HOLD,
+    S_STARTING, S_INSTALLING, S_MOVING, S_UPDATING, S_RESTORING, S_ETA_MIN,
+    S_CHANGE_NETWORK, S_CHANGE_SOURCE, S_STOPPING_DOWNLOAD,
+    S_ETA_LESS, S_CHARGER, S_DONE, S_MOVED, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
     S_REBOOT_MENU, S_REBOOT_IN, S_REBOOTING, S_UNMARKED, S_SLOT_B, S_CHECK_UPDATE, S_CHECKING, S_UP_TO_DATE, S_CHECK_ERR,
     S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_POWERING_OFF, S_HOST_BUSY_TITLE,
-    S_HOST_BUSY_NOTE, S_WOA_BOOT, S_WOA_READY, S_WOA_PENDING_WINPE, S_WOA_MISSING,
+    S_HOST_BUSY_NOTE, S_FILLING, S_PRESS_POWER,
+    S_WOA_BOOT, S_WOA_READY, S_WOA_PENDING_WINPE, S_WOA_MISSING,
     S_WOA_TITLE, S_WOA_SUB, S_WOA_NO_PC, S_WOA_MODE_LBL,
     S_WOA_M_DIRECT, S_WOA_M_WINPE, S_WOA_M_BOTH,
     S_WOA_D_DIRECT, S_WOA_D_WINPE, S_WOA_D_BOTH,
@@ -117,31 +119,43 @@ static const char *const STR[S_COUNT][2] = {
     [S_ERR_PROXY] = { "连不上这个 HTTP 代理，请检查地址和端口。", "Cannot reach this HTTP proxy. Check its address and port." },
     [S_ERR_TIMEOUT] = { "连接超时。", "The connection timed out." },
     [S_CONFIRM_TITLE] = { "确认安装", "Confirm installation" },
+    [S_CONFIRM_SIZES] = { "确认调整大小", "Confirm the new sizes" },
     [S_CONFIRM_RESTORE] = { "确认恢复 Android", "Confirm restoring Android" },
-    [S_CONFIRM_INSTALLER] = { "更新安装环境到 %s", "Update installer to %s" },
+    [S_CONFIRM_INSTALLER] = { "更新到 %s", "Update to %s" },
     [S_ERASE] = { "将清空", "Will be erased" },
     [S_KEEP] = { "保留", "Kept" },
     [S_SIZES] = { "分配：%s", "Sizes: %s" },
     [S_CHANGE] = { "macOS %s，需要两段各 %d GiB 的空闲空间", "macOS %s; needs two free pieces of %d GiB" },
+    [S_NO_WAY_BACK] = { "更新后不能退回现在的版本。", "There is no way back to the present version afterwards." },
+    [S_GOES_ON] = { "先更新安装环境，重启后自动接着更新，可能要再连一次 Wi-Fi。\n"
+                    "如果新版本更换 macOS，要下载约 14 GB，更新后不能退回现在的版本。",
+                    "The installer is updated first; after a restart the update goes on by itself. It may ask for Wi-Fi again.\n"
+                    "If the new version changes macOS, that downloads about 14 GB, and there is no way back to the present version." },
     [S_LINUX_LATER] = { "Ubuntu：预留分区，之后用一加 Linux 项目安装\n" LINUX_URL,
                         "Ubuntu: partitions reserved; install it later with the OnePlus Linux project\n" LINUX_URL },
     [S_MINUTES] = { "预计约 %d 分钟", "About %d min" },
+    [S_SOURCE] = { "GitHub 文件的下载来源", "Get GitHub's files from" },
+    [S_SOURCE_AUTO] = { "自动", "Automatic" },
+    [S_RELAYS_OK] = { "允许第三方镜像加速", "Allow third-party mirrors" },
+    [S_RELAYS_RISK] = { "镜像由他人运营，可能有安全风险。下载的文件都用 GitHub 的校验值核对。",
+                        "Others run the mirrors, which may be a security risk. Every file is checked against GitHub's digest." },
     [S_HOLD] = { "按住 2 秒开始", "Hold 2 s to start" },
     [S_STARTING] = { "正在开始…", "Starting…" },
     [S_INSTALLING] = { "正在安装", "Installing" },
+    [S_MOVING] = { "正在调整大小", "Changing the sizes" },
     [S_UPDATING] = { "正在更新", "Updating" },
     [S_RESTORING] = { "正在恢复 Android", "Restoring Android" },
     [S_ETA_MIN] = { "剩余约 %d 分钟", "About %d min left" },
     [S_ETA_LESS] = { "剩余不到 1 分钟", "Less than a minute left" },
     [S_CHANGE_NETWORK] = { "更换网络或代理", "Change network or proxy" },
+    [S_CHANGE_SOURCE] = { "更换网络或下载来源", "Change network or source" },
     [S_STOPPING_DOWNLOAD] = { "正在停止下载…", "Stopping download…" },
     [S_CHARGER] = { "请接上充电器，完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
     [S_DONE] = { "安装完成", "Installation complete" },
+    [S_MOVED] = { "大小已调整", "Sizes changed" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
     [S_DONE_INSTALLER] = { "安装环境已更新", "Installer updated" },
-    [S_INSTALLER_REBOOT_NOTE] = { "重启后会打开启动菜单，请选择“安装与更新”继续。没有选择时，平板照常启动默认系统。",
-                                  "The boot menu opens after the restart. Choose \"Install and update\" to continue; "
-                                  "without a choice, the default system starts as usual." },
+    [S_INSTALLER_REBOOT_NOTE] = { "重启后自动接着更新。", "The update goes on by itself after the restart." },
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
     [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
     [S_REBOOT_MENU] = { "重启", "Restart" },
@@ -171,6 +185,8 @@ static const char *const STR[S_COUNT][2] = {
     [S_HOST_BUSY_TITLE] = { "电脑正在操作这台平板", "A computer is working on this tablet" },
     [S_HOST_BUSY_NOTE] = { "请在电脑上查看进度，完成前不要关机。",
                            "Follow progress on the computer. Do not power off until it finishes." },
+    [S_FILLING] = { "正在充电", "Charging" },
+    [S_PRESS_POWER] = { "按电源键开机", "Press the power button to start" },
     [S_WOA_BOOT] = { "Windows 引导", "Windows boot" },
     [S_WOA_READY] = { "已就绪", "Ready" },
     [S_WOA_PENDING_WINPE] = { "UEFI 就绪 · 待 WinPE 装系统", "UEFI ready · WinPE pending" },
@@ -227,13 +243,16 @@ static const struct name MODE_NAMES[] = {
     { "update", "更新到 %s", "Update to %s" },
     { "deploy-windows", "部署 Windows（免 U 盘）", "Deploy Windows (Zero-USB)" },
     { "reinstall-macos", "重装 macOS", "Reinstall macOS" },
-    { "install", "全新安装", "Clean install" }, { "restore-android", "恢复 Android", "Restore Android" },
+    { "resize", "给 macOS 更多空间", "More space for macOS" },
+    { "install", "全新安装", "Clean install" },
+    { "restore-android", "恢复 Android", "Restore Android" },
     { NULL, NULL, NULL },
 };
 static const struct name MODE_NOTES[] = {
     { "update", "数据全部保留，只换启动文件和内核", "Keeps all data; replaces the boot files and kernel" },
     { "deploy-windows", "经 Wi‑Fi 从电脑免 U 盘直灌或写入内置 WinPE", "Zero-USB direct apply or internal WinPE over Wi-Fi" },
     { "reinstall-macos", "清空 macOS，Android、Ubuntu 和 Windows 不动", "Erases macOS; Android, Ubuntu, and Windows stay" },
+    { "resize", "macOS 的数据保留，空间从 Ubuntu 或 Android 划出", "Keeps macOS and its data; the space comes from Ubuntu or Android" },
     { "install", "重新选择布局，清空全部数据，包括 Android、Ubuntu 和 Windows", "Choose a layout again; erases everything, Android, Ubuntu, and Windows too" },
     { "restore-android", "移除 macOS，回到原厂 Android 布局", "Removes macOS and returns to the stock Android layout" },
     { NULL, NULL, NULL },
@@ -356,6 +375,12 @@ static lv_obj_t *button(lv_obj_t *p, int w, int h, const char *s, int primary, l
     return b;
 }
 
+static void disable(lv_obj_t *b)
+{
+    lv_obj_set_clickable(b, false);
+    lv_obj_set_style_opa(b, LV_OPA_40, 0);
+}
+
 /* A check mark drawn in a circle of the given size. */
 static void check(lv_obj_t *circle, int size)
 {
@@ -415,6 +440,8 @@ static lv_timer_t *done_timer;
 static lv_obj_t *done_reboot, *done_countdown;
 static uint32_t hold_start;
 static int hold_fired;
+static char sel_source[64] = "auto";
+static int relays_ok;
 static lv_obj_t *hold_fill, *hold_label;
 
 static void redraw(void);
@@ -563,10 +590,11 @@ static void build_welcome(const cJSON *m)
         text(left, a, F44, C_MUTED, 0);
         box(left, 0, 0, 1, 40, -1, -1, 0, 0);
         int n_modes = cJSON_GetArraySize(modes);
-        int card_h = n_modes >= 5 ? 156 : 190;
-        int title_y = n_modes >= 5 ? 18 : 22;
-        int note_y = n_modes >= 5 ? 92 : 112;
-        int title_font = n_modes >= 5 ? F52 : F64;
+        int card_h = n_modes >= 6 ? 132 : n_modes >= 5 ? 156 : 190;
+        int title_y = n_modes >= 6 ? 14 : n_modes >= 5 ? 18 : 22;
+        int note_y = n_modes >= 6 ? 74 : n_modes >= 5 ? 92 : 112;
+        int title_font = n_modes >= 6 ? F44 : n_modes >= 5 ? F52 : F64;
+        int note_font = n_modes >= 6 ? F36 : F44;
         const cJSON *it;
         cJSON_ArrayForEach(it, modes) {
             if (!cJSON_IsString(it))
@@ -580,7 +608,7 @@ static void build_welcome(const cJSON *m)
             lv_obj_t *l = text(card, a, title_font, C_FG, 0);
             lv_obj_set_pos(l, 56, title_y);
             const char *change = strcmp(it->valuestring, "update") ? NULL : change_text(m, b, sizeof b);
-            l = text(card, change ? change : name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, 0);
+            l = text(card, change ? change : name_of(MODE_NOTES, it->valuestring), note_font, C_MUTED, 0);
             lv_obj_set_pos(l, 56, note_y);
         }
         box(left, 0, 0, 1, 12, -1, -1, 0, 0);
@@ -713,6 +741,15 @@ static void on_layout(lv_event_t *e)
     redraw();
 }
 
+static void chip(lv_obj_t *row, const char *label, int sel, int pad, lv_event_cb_t cb, void *data)
+{
+    lv_obj_t *c = box(row, 0, 0, LV_SIZE_CONTENT, 128, sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 4 : 2, 64);
+    lv_obj_set_style_pad_hor(c, pad, 0);
+    lv_obj_set_clickable(c, true);
+    lv_obj_add_event_cb(c, cb, LV_EVENT_CLICKED, data);
+    lv_obj_center(text(c, label, F44, sel ? C_FG : C_MUTED, 0));
+}
+
 static void on_region(lv_event_t *e)
 {
     snprintf(sel_region, sizeof sel_region, "%s", (const char *)lv_event_get_user_data(e));
@@ -805,9 +842,19 @@ static void on_resize(lv_event_t *e)
     redraw();
 }
 
+/* Without regions there is nothing but the sizes to choose. */
+static int only_sizes(const cJSON *m)
+{
+    return resizable && !cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(m, "regions"));
+}
+
 static void on_resized(lv_event_t *e)
 {
     (void)e;
+    if (only_sizes(cur)) {
+        send_action("back", NULL, NULL, NULL, NULL);
+        return;
+    }
     resizing = 0;
     redraw();
 }
@@ -988,11 +1035,7 @@ static void build_layouts(const cJSON *m)
         if (!cJSON_IsString(r))
             continue;
         int sel = !strcmp(r->valuestring, sel_region);
-        lv_obj_t *chip = box(row, 0, 0, LV_SIZE_CONTENT, 128, sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 4 : 2, 64);
-        lv_obj_set_style_pad_hor(chip, 52, 0);
-        lv_obj_set_clickable(chip, true);
-        lv_obj_add_event_cb(chip, on_region, LV_EVENT_CLICKED, r->valuestring);
-        lv_obj_center(text(chip, name_of(REGION_NAMES, r->valuestring), F44, sel ? C_FG : C_MUTED, 0));
+        chip(row, name_of(REGION_NAMES, r->valuestring), sel, 52, on_region, r->valuestring);
     }
 
     lv_obj_t *bk = button(root, 360, 150, T(S_BACK), 0, on_action, "back");
@@ -1136,8 +1179,6 @@ static void on_show(lv_event_t *e)
 static void on_connect(lv_event_t *e)
 {
     (void)e;
-    if (!sel_ssid[0])
-        return;
     snprintf(tried_ssid, sizeof tried_ssid, "%s", sel_ssid);
     cJSON *m = cJSON_CreateObject();
     cJSON_AddStringToObject(m, "action", "wifi_connect");
@@ -1172,13 +1213,14 @@ static void build_wifi(const cJSON *m)
     lv_obj_set_pos(l, M, 330);
     lv_obj_t *scan = button(root, 300, 120, T(S_SCAN), 0, on_action, "wifi_scan");
     lv_obj_set_pos(scan, M + 1500 - 300, 200);
+    /* The backend answers one action at a time: a tap during the attempt would act on the screen after it. */
+    if (connecting)
+        disable(scan);
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "can_back"))) {
         lv_obj_t *bk = button(root, 300, 120, T(S_BACK), 0, on_action, "back");
         lv_obj_align_to(bk, scan, LV_ALIGN_OUT_LEFT_MID, -28, 0);
-        if (connecting) {
-            lv_obj_set_clickable(bk, false);
-            lv_obj_set_style_opa(bk, LV_OPA_40, 0);
-        }
+        if (connecting)
+            disable(bk);
     }
 
     lv_obj_t *list = box(root, M, 450, 1500, 760, C_IDLE, C_BDR, 2, 28);
@@ -1196,7 +1238,7 @@ static void build_wifi(const cJSON *m)
             continue;
         int sel = !strcmp(ssid, sel_ssid);
         lv_obj_t *row = box(list, 0, 0, 1464, 128, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
-        lv_obj_set_clickable(row, true);
+        lv_obj_set_clickable(row, !connecting);
         lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_add_event_cb(row, on_ssid, LV_EVENT_CLICKED, (void *)ssid);
@@ -1231,7 +1273,7 @@ static void build_wifi(const cJSON *m)
     lv_obj_t *go = button(root, rw, 150, T(S_CONNECT), 1, on_connect, NULL);
     lv_obj_set_pos(go, rx, 910);
     if (!sel_ssid[0] || connecting)
-        lv_obj_set_style_bg_opa(go, LV_OPA_40, 0);
+        disable(go);
     if (connecting)
         snprintf(a, sizeof a, T(S_CONNECTING), connecting);
     else if (error && !strcmp(sel_ssid, tried_ssid))
@@ -1464,7 +1506,11 @@ static void hold_tick(lv_timer_t *t)
     if (e >= 2000) {
         hold_fired = 1;
         lv_label_set_text(hold_label, T(S_STARTING));
-        send_action("confirm", NULL, NULL, NULL, NULL);
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddStringToObject(m, "action", "confirm");
+        cJSON_AddStringToObject(m, "source", sel_source);
+        cJSON_AddBoolToObject(m, "relays", relays_ok);
+        ui_send(m);
     }
 }
 
@@ -1519,6 +1565,53 @@ static int mode_is(const cJSON *m, const char *mode)
     return s && !strcmp(s, mode);
 }
 
+static void on_source(lv_event_t *e)
+{
+    snprintf(sel_source, sizeof sel_source, "%s", (const char *)lv_event_get_user_data(e));
+    redraw();
+}
+
+static void on_relays_ok(lv_event_t *e)
+{
+    (void)e;
+    relays_ok ^= 1;
+    redraw();
+}
+
+static void source_chip(lv_obj_t *row, const char *id, const char *label)
+{
+    chip(row, label, !strcmp(id, sel_source), 40, on_source, (void *)id);
+}
+
+/* Where GitHub's files come from. Returns whether the choice can start: a mirror needs the user's leave. */
+static int build_source(lv_obj_t *card, const cJSON *relays)
+{
+    const cJSON *r;
+
+    if (!cJSON_GetArraySize(relays))
+        return 1;
+    box(card, 0, 0, 1, 12, -1, -1, 0, 0);
+    text(card, T(S_SOURCE), F44, C_MUTED, 0);
+    lv_obj_t *row = stack(card, LV_FLEX_FLOW_ROW, 24);
+    source_chip(row, "auto", T(S_SOURCE_AUTO));
+    source_chip(row, "github", "GitHub");
+    cJSON_ArrayForEach(r, relays) {
+        if (cJSON_IsString(r))
+            source_chip(row, r->valuestring, r->valuestring);
+    }
+    if (!strcmp(sel_source, "github"))
+        return 1;
+    row = stack(card, LV_FLEX_FLOW_ROW, 28);
+    lv_obj_set_clickable(row, true);
+    lv_obj_add_event_cb(row, on_relays_ok, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *mark = box(row, 0, 0, 72, 72, relays_ok ? C_FG : -1, relays_ok ? -1 : C_BDR_SEL, 4, 16);
+    if (relays_ok)
+        check(mark, 72);
+    text(row, T(S_RELAYS_OK), F44, C_FG, 0);
+    text(card, T(S_RELAYS_RISK), F44, C_MUTED, 1708);
+    return relays_ok || !strcmp(sel_source, "auto");
+}
+
 static void build_confirm(const cJSON *m)
 {
     char a[256];
@@ -1531,7 +1624,7 @@ static void build_confirm(const cJSON *m)
         snprintf(a, sizeof a, T(S_CONFIRM_INSTALLER), jstr(m, "target_version") ? jstr(m, "target_version") : "");
         text(card, a, F96, C_FG, 0);
     } else {
-        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : S_CONFIRM_TITLE), F96, C_FG, 0);
+        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : mode_is(m, "resize") ? S_CONFIRM_SIZES : S_CONFIRM_TITLE), F96, C_FG, 0);
     }
     box(card, 0, 0, 1, 20, -1, -1, 0, 0);
     const cJSON *erase = cJSON_GetObjectItemCaseSensitive(m, "erase");
@@ -1558,8 +1651,12 @@ static void build_confirm(const cJSON *m)
         snprintf(a, sizeof a, T(S_SIZES), sizes);
         text(card, a, F44, C_MUTED, 0);
     }
-    if (change_text(m, a, sizeof a))
+    if (change_text(m, a, sizeof a)) {
         text(card, a, F44, C_MUTED, 1708);
+        text(card, T(S_NO_WAY_BACK), F44, C_AMBER, 1708);
+    }
+    if (mode_is(m, "update-installer"))
+        text(card, T(S_GOES_ON), F44, C_MUTED, 1708);
     if (reserves_linux(m))
         text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
     if (reserves_windows(m))
@@ -1568,6 +1665,7 @@ static void build_confirm(const cJSON *m)
              F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));
     text(card, a, F44, C_MUTED, 0);
+    int ready = build_source(card, cJSON_GetObjectItemCaseSensitive(m, "relays"));
     box(card, 0, 0, 1, 60, -1, -1, 0, 0);
 
     lv_obj_t *row = box(card, 0, 0, 1708, 150, -1, -1, 0, 0);
@@ -1584,6 +1682,8 @@ static void build_confirm(const cJSON *m)
     lv_obj_add_event_cb(hold, on_hold, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(hold, on_hold, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(hold, on_hold, LV_EVENT_PRESS_LOST, NULL);
+    if (!ready)
+        disable(hold);
 }
 
 /* ---- progress ---- */
@@ -1667,6 +1767,7 @@ static void update_progress(const cJSON *m)
 static void build_progress(const cJSON *m)
 {
     int title = mode_is(m, "restore-android") ? S_RESTORING :
+                mode_is(m, "resize") ? S_MOVING :
                 mode_is(m, "deploy-windows") ? S_WOA_DEPLOYING :
                 (mode_is(m, "update") || mode_is(m, "update-installer")) ? S_UPDATING : S_INSTALLING;
     lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 24);
@@ -1690,7 +1791,7 @@ static void build_progress(const cJSON *m)
     text(hint, T(S_CHARGER), F44, C_AMBER, 1316);
     pg_battery = text(left, "", F44, C_FG, 0);
 
-    pg_network = button(root, 1000, 140, T(S_CHANGE_NETWORK), 0, on_change_network, NULL);
+    pg_network = button(root, 1000, 140, T(S_CHANGE_SOURCE), 0, on_change_network, NULL);
     lv_obj_align(pg_network, LV_ALIGN_BOTTOM_LEFT, M, -M);
     pg_steps = box(root, 0, 0, 1232, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
     lv_obj_set_style_pad_all(pg_steps, 50, 0);
@@ -1731,7 +1832,7 @@ static void build_done(const cJSON *m)
     lv_obj_t *c = box(col, 0, 0, 200, 200, C_FG, -1, 0, 100);
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
-    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : woa ? S_WOA_DONE : S_DONE), F128, C_FG, 0);
+    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : mode_is(m, "resize") ? S_MOVED : woa ? S_WOA_DONE : S_DONE), F128, C_FG, 0);
     if (installer) {
         lv_obj_t *l = text(col, T(S_INSTALLER_REBOOT_NOTE), F52, C_MUTED, 2400);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
@@ -1805,6 +1906,34 @@ static void build_host_busy(void)
     text(card, T(S_HOST_BUSY_NOTE), F52, C_MUTED, 2008);
 }
 
+/* ---- charging ---- */
+
+/* Both languages: nobody has chosen one on this screen. */
+static void both(lv_obj_t *col, int s, int font, uint32_t color)
+{
+    char a[128];
+    snprintf(a, sizeof a, "%s  ·  %s", STR[s][0], STR[s][1]);
+    text(col, a, font, color, 0);
+}
+
+static void build_charging(const cJSON *m)
+{
+    char a[16] = "—";
+    const double battery = jnum(m, "battery", -1);
+    lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_center(col);
+    if (battery >= 0 && battery <= 100)
+        snprintf(a, sizeof a, "%d%%", (int)battery);
+    text(col, a, F300, C_FG, 0);
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "filling")))
+        both(col, S_FILLING, F64, C_FG);
+    else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "charging")))
+        both(col, S_PLUGGED, F64, C_FG);
+    box(col, 0, 0, 1, 60, -1, -1, 0, 0);
+    both(col, S_PRESS_POWER, F52, C_MUTED);
+}
+
 /* ---- dispatch ---- */
 
 static void draw(const cJSON *m, int entering)
@@ -1821,6 +1950,10 @@ static void draw(const cJSON *m, int entering)
     hold_fill = NULL;
     done_reboot = done_countdown = NULL;
     ta = proxy_ta = kb = NULL;
+    if (!strcmp(s, "charging")) {
+        build_charging(m);
+        return;
+    }
     frame();
     if (!strcmp(s, "welcome"))
         build_welcome(m);
@@ -1874,6 +2007,8 @@ void ui_show(cJSON *m)
     if (!strcmp(s, "layouts")) {
         select_layout(m, jstr(m, "selected") ? jstr(m, "selected") : "");
         snprintf(sel_region, sizeof sel_region, "%s", jstr(m, "region") ? jstr(m, "region") : "");
+        if ((resizing = only_sizes(m)))
+            enter_size(0);
     }
     if (!strcmp(s, "woa_deploy")) {
         const char *u = jstr(m, "url");

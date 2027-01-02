@@ -67,17 +67,13 @@ struct VblDecision {
 // Decide whether VBL ticks come from Sm8750Dpu's INTF1 vsync interrupt or fall back to the software timer.
 // When hwIrqLive is true, the software timer never runs; otherwise
 // the existing idle/dark software timer rules apply while preserving active VSync clients or held timed swaps.
-constexpr VblDecision chooseVblSource(bool hwIrqLive, bool panelOff, bool idleStop, bool darkStop, unsigned refreshLeft, bool unfinished,
-                                      bool waiting, bool queued, bool recentActivity,
-                                      bool vsyncClients = false, bool timedHeld = false)
+constexpr VblDecision chooseVblSource(bool hwIrqLive, bool panelOff, unsigned refreshLeft, bool unfinished, bool waiting,
+                                      bool queued, bool recentActivity, bool vsyncClients = false, bool timedHeld = false)
 {
     VblDecision d;
-    if (panelOff) {
-        if (darkStop && !refreshLeft && !unfinished && !waiting && !queued) {
-            d.source = VblSource::Stopped;
-            d.darkStopped = true;
-            return d;
-        }
+    if (panelOff && !refreshLeft && !unfinished && !waiting && !queued) {
+        d.darkStopped = true;
+        return d;
     }
     if (hwIrqLive && !panelOff) {
         d.keepHwVsync = queued || waiting || refreshLeft != 0 || unfinished || recentActivity || vsyncClients || timedHeld;
@@ -85,14 +81,9 @@ constexpr VblDecision chooseVblSource(bool hwIrqLive, bool panelOff, bool idleSt
         d.idleStopped = !d.keepHwVsync;
         return d;
     }
-    if (idleStop && !refreshLeft && !unfinished && !vsyncClients && !timedHeld && (waiting || !queued)) {
+    if (!refreshLeft && !unfinished && !vsyncClients && !timedHeld && (waiting || !queued)) {
         d.source = VblSource::Stopped;
         d.idleStopped = true;
-        return d;
-    }
-    if (darkStop && panelOff && !refreshLeft && !unfinished && !waiting && !queued) {
-        d.source = VblSource::Stopped;
-        d.darkStopped = true;
         return d;
     }
     d.source = VblSource::SoftwareTimer;
@@ -113,6 +104,35 @@ constexpr uint64_t fenceDeadlineAbs(uint64_t nowAbs, uint64_t lastVsyncAbs, uint
         targetVsync = nowAbs + periodAbs;
     }
     return targetVsync > marginAbs ? targetVsync - marginAbs : 0;
+}
+
+inline constexpr uint64_t kCursorFlushMarginNs = 1000000ULL;   // linux-sm8750 e87020348141 drivers/gpu/drm/msm/msm_atomic.c:270
+
+// Whether a waiting swap job should defer until kCursorFlushMarginNs before the next hardware VSync edge.
+constexpr bool cursorJobDeferrable(bool isCursor, bool refresh, bool ordered, bool external, bool flipped)
+{
+    return isCursor && !refresh && !ordered && !external && flipped;
+}
+
+// Deadline (mach absolute time) to defer a standalone cursor commit until `marginAbs` before the next hardware VSync edge,
+// so any desktop frame arriving meanwhile folds into one flip (linux-sm8750 e87020348141 drivers/gpu/drm/msm/msm_atomic.c:262-296).
+// Returns 0 to take the job immediately. Once armed, *dueInOut is never extended by subsequent cursor updates.
+constexpr uint64_t cursorDeferDeadline(uint64_t nowAbs, uint64_t lastVsyncAbs, uint64_t periodAbs,
+                                       uint64_t marginAbs, uint64_t *dueInOut)
+{
+    if (*dueInOut) {
+        if (nowAbs < *dueInOut)
+            return *dueInOut;
+        *dueInOut = 0;
+        return 0;
+    }
+    if (!periodAbs || !lastVsyncAbs || marginAbs >= periodAbs || nowAbs < lastVsyncAbs)
+        return 0;
+    const uint64_t window = periodAbs - marginAbs;
+    if (nowAbs - lastVsyncAbs >= window)
+        return 0;
+    *dueInOut = lastVsyncAbs + window;
+    return *dueInOut;
 }
 
 // Whether the GPU's clock follows this display's frames: of the lit ones (hz: their refresh rates, 0 for a dark one) the fastest, as

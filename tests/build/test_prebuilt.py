@@ -35,6 +35,7 @@ def _populate_synthetic_output(output, build):
     utilities = runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))
     wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
     rotate = runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
+    krunkit = runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))
     collection = runpy.run_path(str(REPO / 'tools/build-support/collection.py'))
 
     # Boot artifacts
@@ -89,6 +90,12 @@ def _populate_synthetic_output(output, build):
         path.write_bytes(f'rot:{path.name}'.encode())
         path.chmod(mode)
 
+    # Virtual machines
+    for path, mode in krunkit['install_entries'](output / 'krunkit/install'):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f'krunkit:{path.name}'.encode())
+        path.chmod(mode)
+
     # Kernel + 33 unlinked persistent kexts
     kmacho = output / 'builder/out/k27/kernel.macho'
     kmacho.parent.mkdir(parents=True, exist_ok=True)
@@ -140,6 +147,14 @@ class PrebuiltTests(unittest.TestCase):
             src_out, inputs, dist = self._pack_fresh(root)
             manifest = self.prebuilt['verify_clean_prebuilt'](dist)
             self.assertEqual(manifest['version'], (REPO / 'VERSION').read_text().strip())
+            # What erhai-update on macOS goes by: Apple's local header, name, longest extra field and stored bytes.
+            self.assertRegex(manifest['macos'], r'^\d+(\.\d+)+ \(\w+\)$')
+            kernel = manifest['kernelcache']
+            members = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())['member']
+            member = next(m for m in members if m['sha256'] == kernel['sha256'])
+            self.assertEqual((kernel['file'], kernel['start'], kernel['length'] - member['compressed'] - len(member['path'])),
+                             (member['file'], member['header'], 30 + 65535))
+            self.assertIn(manifest['macos'].split('(')[1][:-1], kernel['url'])
 
             # Hydrate into a brand-new output directory (zero Xcode, zero sources).
             hydrated = root / 'hydrated-out'
@@ -175,6 +190,8 @@ class PrebuiltTests(unittest.TestCase):
             self.assertEqual((hydrated / 'boot-inputs/.parts-version').read_text(), self.build['boot_parts_version']())
             self.assertEqual(self.build['boot_parts'](hydrated, inputs),
                              [hydrated / 'boot-inputs/esp-shim.bin', hydrated / 'boot-inputs/erhai-hw.dtb'])
+            for path, mode in runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))['install_entries'](hydrated / 'krunkit/install'):
+                self.assertEqual(path.stat().st_mode & 0o777, mode)
             self.assertEqual((hydrated / 'graphics.inputs.sha256').read_text(),
                              f"{self.build['graphics_version']()}\nprebuilt")
 

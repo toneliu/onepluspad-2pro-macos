@@ -8,9 +8,9 @@ pins = "../../pins"
 modules = [
     "ARMPlatformStandIn", "Sm8750Gpu", "Sm8750Thermal", "NativeUfs", "NativeRamBlock", "NativeGopDisplay", "SoftwareAES",
     "ErhaiBootMailbox", "Sm8750Video", "Sm8750Dpu", "ErhaiButtons", "ErhaiTouch", "Sm8750Policy",
-    "Sm8750Dwc3", "Sm8750Wifi", "Sm8750WifiEthernet", "Sm8750AirLink", "Sm8750Bluetooth", "ErhaiAdsp", "ErhaiAudio",
-    "ErhaiAudioOutput", "ErhaiPower", "Sm8750UsbHost", "Sm8750Dp", "ErhaiPump", "ErhaiPenCharger", "ErhaiBacklight",
-    "ErhaiKeyboard", "Sm8750Sensors", "Sm8750UsbHostStackA2", "Sm8750XhciHost", "Sm8750Torch", "Sm8750Camera",
+    "Sm8750Dwc3", "Sm8750Wifi", "Sm8750WifiEthernet", "Sm8750AirLink", "Sm8750Bluetooth", "ErhaiAdsp", "Sm8750Sensors",
+    "ErhaiAudio", "ErhaiAudioOutput", "ErhaiPower", "Sm8750UsbHost", "Sm8750Dp", "ErhaiPump", "ErhaiPenCharger", "ErhaiBacklight",
+    "ErhaiKeyboard", "Sm8750UsbHostStackA2", "Sm8750XhciHost", "Sm8750Torch", "Sm8750Gunyah", "Sm8750Camera",
 ]
 
 # The board's own drivers: the directory of `drivers` whose compile.py builds the modules. `uses` names what it takes from
@@ -21,12 +21,12 @@ modules = ["ErhaiBacklight"]
 
 [group.touch]
 modules = ["ErhaiTouch"]
-uses = ["drivers/common/touch"]
+uses = ["drivers/common/touch", "drivers/soc/qup", "drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h"]
 firmware = ["novatek/nt36536-xn242.bin"]
 
 [group.keyboard]
 modules = ["ErhaiKeyboard"]
-uses = ["pins/keyboard.lock.toml", "drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h"]
+uses = ["pins/keyboard.lock.toml", "drivers/soc/qup", "drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h"]
 
 [group.pump]
 modules = ["ErhaiPump"]

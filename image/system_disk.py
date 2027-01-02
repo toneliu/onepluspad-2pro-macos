@@ -16,6 +16,7 @@ writes only the header. An installation stopped before the second leaves no vali
 """
 import bisect
 from contextlib import contextmanager
+import errno
 import hashlib
 import importlib.util
 import os
@@ -107,7 +108,12 @@ def copy_into(source, disk, offset):
             done = start
             while done < end:
                 if copy_range:
-                    done += copy_range(src.fileno(), dst.fileno(), end - done, done, offset + done)
+                    try:
+                        done += copy_range(src.fileno(), dst.fileno(), end - done, done, offset + done)
+                    except OSError as error:
+                        if error.errno != errno.EXDEV:
+                            raise
+                        copy_range = None
                 else:
                     done += os.pwrite(dst.fileno(), os.pread(src.fileno(), min(end - done, 4 * MIB), done), offset + done)
 
@@ -137,10 +143,15 @@ def isc_container(tools, mkapfs, path, uuids):
     txn.apply(image)
 
 
+def isc_missing(tools, txn):
+    """The volumes of ISC_VOLUMES that TXN's container lacks: [(name, role)]."""
+    present = {struct.unpack_from('<H', apsb, tools.APSB_ROLE)[0] for _, _, _, apsb in txn.volumes()}
+    return [(name, tools.ROLES[role]) for name, role in ISC_VOLUMES.items() if tools.ROLES[role] not in present]
+
+
 def complete_isc(tools, txn, uuids):
     """Add the volumes of ISC_VOLUMES that TXN's container lacks. False when it has them all."""
-    present = {struct.unpack_from('<H', apsb, tools.APSB_ROLE)[0] for _, _, _, apsb in txn.volumes()}
-    missing = [(name, tools.ROLES[role], False, uuids[name]) for name, role in ISC_VOLUMES.items() if tools.ROLES[role] not in present]
+    missing = [(name, role, False, uuids[name]) for name, role in isc_missing(tools, txn)]
     struct.pack_into('<I', txn.sb, tools.NX_MAX_FS, ISC_SLOTS)
     if missing:
         tools.put_volumes(txn, missing)
@@ -250,6 +261,11 @@ def store_header(pages, present):
     struct.pack_into('<8sIIQ', block, 64, b'SHNGEXT1', SELF_CONTAINED | SYSTEM, 0, present)
     struct.pack_into('<I', block, 124, _crc(block[:60] + block[64:124]))
     return bytes(block)
+
+
+def present_pages(header):
+    """The pages the store with this HEADER holds."""
+    return struct.unpack_from('<Q', header, 80)[0]
 
 
 def empty_seed(path, logical):
@@ -655,6 +671,11 @@ class SystemUpdate:
                     preboot_writers=self.writers[2],
                     metadata_blocks=len(writes), data_blocks=sum(count for _, _, _, count in txn.copies),
                     freed_blocks=sum(count for _, count in txn.freed)), StoreUpdate(self.store, self.first, writes, txn.copies, commit)
+
+    def isc_missing(self):
+        """The names of the volumes the installed iBoot system container lacks."""
+        with self.refusal():
+            return [name for name, _ in isc_missing(self.tools, self.tools.Transaction(self.store.window(MIB // PAGE)))]
 
     def complete_isc(self, mkapfs, uuids):
         """The StoreUpdate that adds to the installed iBoot system container the volumes it lacks; None when it has them all."""

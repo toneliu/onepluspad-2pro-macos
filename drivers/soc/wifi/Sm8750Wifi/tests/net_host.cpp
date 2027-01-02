@@ -47,9 +47,6 @@ static std::vector<uint8_t> keyPdu(uint16_t info, uint16_t data = 0)
 
 int main()
 {
-  CHECK(!sm8750_wifi_net_link_is_up(SM8750_WIFI_8021X_STATE_IDLE));
-  CHECK(!sm8750_wifi_net_link_is_up(SM8750_WIFI_8021X_STATE_ASSOCIATED));
-  CHECK(sm8750_wifi_net_link_is_up(SM8750_WIFI_8021X_STATE_AUTHORIZED));
   CHECK(sm8750_wifi_post_join_disconnect_grace(1250, 1000));
   CHECK(!sm8750_wifi_post_join_disconnect_grace(1500, 1000));
   // ---- EAPOL_TX: the PDU found, its generation read; a length that does not add up refused
@@ -413,6 +410,55 @@ int main()
     netEnterprisePmkReset(ep, 0);
     CHECK(netEnterprisePmkSet(ep, 0, 2002, pmk1, sizeof pmk1) == NetPmkResult::notConnected);
     CHECK(netEnterprisePmkClear(ep, 0, 2002) == NetPmkResult::ok);
+  }
+  // ---- identical pairwise TK dedup at dequeue (net/mac80211/key.c:946), including while a group key is in flight
+  {
+    NetKeys nk;
+    sm8750_wifi_8021x_key kA = {}, kB = {}, kGrp = {};
+    kA.generation = kB.generation = kGrp.generation = 1;
+    kA.cipher = kB.cipher = kGrp.cipher = kRsnCipherCcmp;
+    kA.key_len = kB.key_len = kGrp.key_len = 16;
+    kGrp.group = 1;
+    kGrp.index = 1;
+    for (unsigned i = 0; i < 16; ++i) {
+      kA.key[i] = uint8_t(0x10 + i);
+      kB.key[i] = uint8_t(0x80 + i);
+      kGrp.key[i] = uint8_t(0x10 + i);
+    }
+    uint32_t seq = 0, sameSeq = 0;
+    CHECK(!netKeysConsumeSamePairwise(nk, sameSeq));
+    // 1. Install pairwise key A.
+    CHECK(netKeysOffer(nk, kA, 10));
+    CHECK(!netKeysConsumeSamePairwise(nk, sameSeq));
+    CHECK(netKeysNext(nk, &seq) != nullptr && seq == 10);
+    netKeysSent(nk, false, 1000, 0, nullptr);
+    CHECK(netKeysDone(nk, true) == 10 && nk.pairwiseDigestSet && nk.pairwiseDone);
+    // 2. Put a group key in flight and offer the SAME pairwise key A during that window.
+    CHECK(netKeysOffer(nk, kGrp, 11));
+    CHECK(netKeysNext(nk, &seq) != nullptr && seq == 11);
+    netKeysSent(nk, true, 1500, 0, nullptr);
+    CHECK(netKeysOffer(nk, kA, 12));
+    CHECK(!netKeysConsumeSamePairwise(nk, sameSeq));   // deferred while group key is in flight
+    CHECK(netKeysDone(nk, true) == 11);
+    // Once the group key finishes, dequeue consumes the duplicate key A without sending it to firmware.
+    CHECK(netKeysConsumeSamePairwise(nk, sameSeq) && sameSeq == 12 && nk.pairwiseDone);
+    CHECK(netKeysNext(nk, &seq) == nullptr);
+    for (uint8_t b : nk.pairwise.key) CHECK(b == 0);
+    // 3. A distinct pairwise key B is NOT consumed as duplicate and proceeds to firmware install.
+    CHECK(netKeysOffer(nk, kB, 13));
+    CHECK(!netKeysConsumeSamePairwise(nk, sameSeq));
+    CHECK(netKeysNext(nk, &seq) != nullptr && seq == 13);
+    netKeysSent(nk, false, 2000, 0, nullptr);
+    CHECK(netKeysDone(nk, true) == 13 && nk.pairwiseDone);
+    // Now B is duplicate and A is distinct again.
+    CHECK(netKeysOffer(nk, kB, 14));
+    CHECK(netKeysConsumeSamePairwise(nk, sameSeq) && sameSeq == 14 && netKeysNext(nk, &seq) == nullptr);
+    CHECK(netKeysOffer(nk, kA, 15));
+    CHECK(!netKeysConsumeSamePairwise(nk, sameSeq) && netKeysNext(nk, &seq) != nullptr && seq == 15);
+    // 4. Teardown wipes pairwiseDigest so the next association accepts key B cleanly.
+    netKeysReset(nk);
+    CHECK(!nk.pairwiseDigestSet);
+    for (uint8_t b : nk.pairwiseDigest) CHECK(b == 0);
   }
   if (failures) {
     std::printf("net_host: %d failure(s)\n", failures);

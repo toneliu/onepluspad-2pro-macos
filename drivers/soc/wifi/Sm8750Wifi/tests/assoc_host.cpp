@@ -107,7 +107,7 @@ static void testRegulatory()
     CHECK(!regChannel(reg, 5955, channel));                       // the 6 GHz band: not in this domain's rules
     // The channel list it becomes.
     ChanList list;
-    chanListBuild(list, reg, true);
+    chanListBuild(list, reg);
     CHECK(list.count == 13 + 4 + 4 + 11 + 5);                     // the lower band, 5180-5240, 5260-5320, 5500-5700, 5745-5825
     CHECK(list.left24 == 0 && list.left5 == 1);                   // 5340 is in none of the rules... and so is 5340 alone
     CHECK(list.radar == 15 && list.passive == 20);
@@ -118,10 +118,6 @@ static void testRegulatory()
         CHECK((list.entry[i].info & kWmiChanInfoModeMask) == kWmiModeLegacy5);
       }
     CHECK(found);
-    // Only the lower band when the owner asks for it.
-    ChanList lowerOnly;
-    chanListBuild(lowerOnly, reg, false);
-    CHECK(lowerOnly.count == 13 && lowerOnly.radar == 0);
   }
   {   // a rule count larger than the array really carries: what is there is read, the rest is counted
     RegEvent event(lower, upper, false);
@@ -137,7 +133,7 @@ static void testRegulatory()
     CHECK(regParse(reg, event.payload(), event.payloadLength(), false));
     CHECK(reg.seen && reg.ruleCount == 0);
     ChanList list;
-    chanListBuild(list, reg, true);
+    chanListBuild(list, reg);
     CHECK(list.count == 0 && list.left24 == 13);
   }
   {   // a truncated event: refused, and nothing of it is believed
@@ -148,10 +144,8 @@ static void testRegulatory()
   }
   {   // this driver's own list, for a firmware that sends no event
     ChanList list;
-    chanListFallback(list, true);
+    chanListFallback(list);
     CHECK(list.count == kAssocChannelCount && list.radar == 15 && list.passive == 15);
-    chanListFallback(list, false);
-    CHECK(list.count == 13 && list.radar == 0);
   }
   {   // regChannel::indoor, regChannelMaxBw() across CN rules, 2.4 GHz bounds, and regBuildChannels()
     RegDomain cn;
@@ -216,7 +210,7 @@ static void testChanListCommand()
   RegDomain reg;
   CHECK(regParse(reg, event.payload(), event.payloadLength(), false));
   ChanList list;
-  chanListBuild(list, reg, true);
+  chanListBuild(list, reg);
   CHECK(list.count == 17);
   uint8_t buffer[2048] = {};
   WmiWriter w;
@@ -447,11 +441,16 @@ static void testPeer()
   }
   {   // the association's confirmation, and a peer the firmware throws out
     uint8_t event[64] = {};
-    put32(event, (3 * 4) | uint32_t(kWmiTagPeerAssocConfEvent) << kWmiTlvTagShift);
+    put32(event, (4 * 4) | uint32_t(kWmiTagPeerAssocConfEvent) << kWmiTlvTagShift);
     std::memcpy(event + 4 + 4, ap, 6);
     PeerAssocConf conf;
-    CHECK(assocParsePeerAssocConf(conf, event, 4 + 3 * 4));
-    CHECK(conf.seen && conf.vdevId == 0 && std::memcmp(conf.peer, ap, 6) == 0);
+    CHECK(assocParsePeerAssocConf(conf, event, 4 + 4 * 4));
+    CHECK(conf.seen && conf.vdevId == 0 && std::memcmp(conf.peer, ap, 6) == 0 && conf.status == 0);
+    put32(event + 4 + 3 * 4, 1);
+    CHECK(assocParsePeerAssocConf(conf, event, 4 + 4 * 4) && conf.status == 1);
+    CHECK(!assocParsePeerAssocConf(conf, event, 4 + 3 * 4)); // truncated TLV
+    put32(event, (3 * 4) | uint32_t(kWmiTagPeerAssocConfEvent) << kWmiTlvTagShift);
+    CHECK(!assocParsePeerAssocConf(conf, event, 4 + 3 * 4)); // no status word
     uint8_t kick[64] = {};
     put32(kick, (4 * 4) | uint32_t(kWmiTagPeerStaKickoutEvent) << kWmiTlvTagShift);
     std::memcpy(kick + 4, ap, 6);

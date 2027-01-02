@@ -191,6 +191,7 @@ def expected_components(build):
     utilities_mod = runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))
     wifi_mod = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
     rotate_mod = runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
+    krunkit_mod = runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))
     return {
         'kernel': build['kernel_version'](),
         'drivers': build['driver_versions'](),
@@ -203,6 +204,7 @@ def expected_components(build):
         'utilities': utilities_mod['version'](),
         'wifi_user': wifi_mod['artifacts_version'](),
         'rotate': rotate_mod['version'](),
+        'krunkit': krunkit_mod['version'](),
         'host_tools': _host_tools_identity(),
     }
 
@@ -352,7 +354,22 @@ def _ensure_source_products(output, inputs, build):
     runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))['artifacts'](output, inputs, build, development=False)
     runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))['artifacts'](output, inputs, build)
     runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))['artifacts'](output, inputs, build)
+    runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))['artifacts'](output, inputs, build)
     build_host_tools(output, inputs, build)
+
+
+def macos_fetch(build):
+    """What erhai-update goes by on macOS, where neither these pins nor Python are: the release's macOS, and its kernel collection
+    as a range of Apple's file that begins at the member's local header, for funzip."""
+    pin = build['PIN']['desktop_collection']
+    lock = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
+    member = next(m for m in lock['member'] if m['source'] == pin['build'] and m['file'] == pin['member'])
+    return dict(
+        macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
+        kernelcache=dict(
+            file=member['file'], url=lock['source'][pin['build']]['url'], start=member['header'],
+            # The extra field of a local header has a length of its own, up to 64 KiB.
+            length=30 + len(member['path']) + 0xffff + member['compressed'], sha256=member['sha256']))
 
 
 def pack(output, inputs, dist, build, *, build_missing=True):
@@ -376,7 +393,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
         *(('boot-inputs/' + part.name, part, 0o644) for part in parts),
     ]
 
-    # 2. Userland archive: graphics, release-only utilities (no DEV_BINARIES), wifi binaries/plists (no WCN7860 blobs), rotate.
+    # 2. Userland archive: graphics, release-only utilities (no DEV_BINARIES), wifi binaries/plists (no WCN7860 blobs), rotate, krunkit.
     utilities_mod = runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))
     wifi_mod = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
     rotate_mod = runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
@@ -398,6 +415,9 @@ def pack(output, inputs, dist, build, *, build_missing=True):
     rot_root = output / 'rotate/install'
     for path, mode in rotate_mod['install_entries'](rot_root):
         userland_items.append(('rotate/install/' + path.relative_to(rot_root).as_posix(), path, mode))
+    krunkit_root = output / 'krunkit/install'
+    for path, mode in runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))['install_entries'](krunkit_root):
+        userland_items.append(('krunkit/install/' + path.relative_to(krunkit_root).as_posix(), path, mode))
 
     # 3. Kernel + 33 unlinked persistent kext objects (no Apple KC, no IOMobileFramebufferABI.h).
     kernel_items = [
@@ -440,6 +460,7 @@ def pack(output, inputs, dist, build, *, build_missing=True):
         'guest_release': components['host_tools']['guest_release'],
         'components': components,
         'archives': archives_meta,
+        **macos_fetch(build),
     }
     manifest_path = dist / MANIFEST_NAME
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
@@ -579,6 +600,7 @@ def verify_clean_prebuilt(dist):
     utilities_mod = runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))
     wifi_mod = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
     rotate_mod = runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
+    krunkit_mod = runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))
 
     with tempfile.TemporaryDirectory(prefix='.verify-prebuilt-') as tmp:
         tmp_dir = Path(tmp)
@@ -626,6 +648,7 @@ def verify_clean_prebuilt(dist):
                         *(f'wifi/install/Library/LaunchDaemons/{label}.plist' for label in wifi_labels),
                         f'rotate/install/usr/local/libexec/{rotate_mod["NAME"]}',
                         f'rotate/install/Library/LaunchAgents/{rotate_mod["JOB"]}',
+                        *(path.as_posix() for path, _ in krunkit_mod['install_entries'](Path('krunkit/install'))),
                     }
                     missing = sorted(required - set(members))
                     if missing:
@@ -789,7 +812,7 @@ def _write_install_tar(root, entries, dest_tar):
 def unpack(dist, output):
     """Unpack the verified archives in DIST into OUTPUT, with the stock Wi-Fi firmware and the install tars beside them."""
     output = Path(output)
-    for rel in ('graphics', 'utilities/install', 'wifi/install', 'rotate/install',
+    for rel in ('graphics', 'utilities/install', 'wifi/install', 'rotate/install', 'krunkit/install',
                 'native-kexts', 'persistent-kexts', 'prebuilt-host-tools'):
         shutil.rmtree(output / rel, ignore_errors=True)
 
@@ -848,5 +871,6 @@ def hydrate(source, inputs, output, build):
     (output / 'utilities/.utilities-version').write_text(comp['utilities'])
     (output / 'wifi/.artifacts-version').write_text(comp['wifi_user'])
     (output / 'rotate/.rotate-version').write_text(comp['rotate'])
+    (output / 'krunkit/.version').write_text(comp['krunkit'])
     print(f'==> Hydrated prebuilt artifacts ({manifest["version"]}) from {dist}', flush=True)
     return output / 'prebuilt-host-tools'

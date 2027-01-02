@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* TouchSpiTiming.h's pins on the TLMM, paced by cntvct_el0. C and C++; the including file defines the two delays. */
+/* TouchSpiTiming.h's pins on the TLMM, paced by cntvct_el0. C and C++; the including file defines the delay. */
 #ifndef SM8750_TOUCH_SPI_TLMM_H
 #define SM8750_TOUCH_SPI_TLMM_H
 #include "TouchSpiTiming.h"
@@ -7,7 +7,14 @@
 struct touch_spi {
     volatile uint32_t *regs[4];     /* each pin's TLMM page in touch_spi_pin's order, mapped Device-nGnRnE */
     uint64_t half_cycle_ticks;
+    /* A serial engine these pins can lead to instead, if any; see touch_spi_engine(). */
+    int (*engine)(struct touch_spi *spi, uint8_t first, const uint8_t *tx, uint8_t *rx, unsigned size);
 };
+
+static inline int touch_spi_engine(struct touch_spi *spi, uint8_t first, const uint8_t *tx, uint8_t *rx, unsigned size)
+{
+    return spi->engine && spi->engine(spi, first, tx, rx, size);
+}
 
 static inline void touch_spi_set(struct touch_spi *spi, enum touch_spi_pin pin, int high)
 {

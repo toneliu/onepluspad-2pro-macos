@@ -3,7 +3,10 @@
 #include "../OskPolicy.h"
 #include <cassert>
 #include <cstdio>
+#include <fstream>
 #include <initializer_list>
+#include <sstream>
+#include <string>
 #include <vector>
 
 static void testDeviceClassification() {
@@ -22,8 +25,10 @@ static void testDeviceClassification() {
     assert(!erhai_osk_is_external_keyboard(true, 0x1234, 0x5678, "SPI", 1u, 6u, true));
     // Built-In wins over transport and vendor.
     assert(!erhai_osk_is_external_keyboard(true, 0x05ac, 0x029c, "Bluetooth", 1u, 6u, true));
-    // Software/virtual keyboards never suppress OSK.
+    // A program's keyboard is not one to type on: an IOHIDUserDevice, and Karabiner's DriverKit one, which has no transport (#1133).
     assert(!erhai_osk_is_external_keyboard(false, 0x05ac, 0x024f, "Virtual", 1u, 6u, true));
+    assert(!erhai_osk_is_external_keyboard(false, 0x16c0, 0x27db, "", 1u, 6u, true));
+    assert(!erhai_osk_is_external_keyboard(false, 0x16c0, 0x27db, nullptr, 1u, 6u, true));
 
     // Non-keyboard PrimaryUsage values (e.g. BLE styluses, mice, pointers, gamepads,
     // consumer remotes, and digitizers) are rejected by the primary-usage gate.
@@ -74,78 +79,365 @@ static void testLetters() {
     assert(erhai_osk_types_letters(m585.data(), m585.size()));
 }
 
-static void testRules() {
-    // Every row of the rules, with each of the facts a row does not look at both ways.
+// On a desktop: ours, and the system's when that is not there and there is nothing else to type on.
+static void testDesktop() {
     for (unsigned bits = 0; bits < 256; ++bits) {
-        const ErhaiOskFacts now = {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8), bool(bits & 16), bool(bits & 32),
-                                   bool(bits & 64), bool(bits & 128)};
-        ErhaiOskTarget want = {now.loginOrLocked ? ERHAI_OSK_ALWAYS : ERHAI_OSK_AUTO, ERHAI_OSK_ON};
-        if (now.switchControl) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_LEAVE};
-        else if (now.systemAsked && now.loginOrLocked) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_ON};
-        else if (now.keyboard) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_OFF};
-        else if (now.coverUnknown) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_LEAVE};
-        else if (now.waiting) want.system = ERHAI_OSK_OFF;
-        else if (now.touchDevice && !now.loginOrLocked) want.system = ERHAI_OSK_OFF;
-        else if (now.touchDevice && now.touchSeen) want.system = ERHAI_OSK_OFF;
+        const bool switchControl = bits & 1, cover = bits & 2, keyboard = cover || bits & 4, unknown = bits & 8, device = bits & 16;
+        const bool seen = bits & 32, waiting = bits & 64;
+        const ErhaiOskFacts now = {switchControl, cover, keyboard, unknown, false, device, seen, waiting, bits & 128 ? ERHAI_OSK_SYSTEM : ERHAI_OSK_NOTHING};
         const ErhaiOskTarget target = erhai_osk_target(now);
-        assert(target.touch == want.touch && target.system == want.system);
+        if (switchControl || (unknown && !keyboard)) assert(target.touch == ERHAI_OSK_AWAY && target.system == ERHAI_OSK_LEAVE);
+        else {
+            assert(target.touch == (cover ? ERHAI_OSK_COVERED : keyboard ? ERHAI_OSK_BESIDE : ERHAI_OSK_AUTO));
+            assert(target.system == (keyboard || device || waiting ? ERHAI_OSK_OFF : ERHAI_OSK_ON));
+        }
+        assert(erhai_osk_still_asked(now) == ERHAI_OSK_NOTHING);
     }
+}
+
+static bool byTap(ErhaiOskRise &k) {
+    erhai_osk_put(&k, false, false);
+    erhai_osk_touched(&k, true);
+    erhai_osk_tapped(&k, k.finger);
+    return k.up;
+}
+
+// Who types on what, by what they do (#704, #1037).
+static void testHands() {
+    ErhaiOskRise k = {};
+    erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
+    assert(byTap(k));
+    // A keyboard that only connects changes nothing, until a key of it is typed. When it is gone, there is the glass again.
+    erhai_osk_set_mode(&k, ERHAI_OSK_BESIDE);
+    assert(k.up && byTap(k));
+    erhai_osk_typed(&k);
+    assert(!k.up && !byTap(k));
+    erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
+    assert(!k.up && byTap(k));
+    // The cover lowers it. From its icon on a tap raises it there too, until a key of the cover is typed or the icon lowers it.
+    for (const auto real : {ERHAI_OSK_COVERED, ERHAI_OSK_BESIDE}) {
+        erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
+        assert(byTap(k));
+        erhai_osk_set_mode(&k, ERHAI_OSK_COVERED);
+        assert(!k.up && !byTap(k));
+        erhai_osk_set_mode(&k, real);
+        assert(!k.up && !byTap(k));
+        erhai_osk_toggle(&k, true);
+        assert(k.up && byTap(k));
+        erhai_osk_typed(&k);
+        assert(!k.up && !byTap(k));
+        erhai_osk_toggle(&k, true);
+        assert(k.up);
+        erhai_osk_toggle(&k, true);
+        assert(!k.up && !byTap(k));
+    }
+    // The screen locks and unlocks: that does not tell.
+    erhai_osk_toggle(&k, true);
+    erhai_osk_set_mode(&k, ERHAI_OSK_FINGER);
+    erhai_osk_typed(&k);
+    erhai_osk_set_mode(&k, ERHAI_OSK_BESIDE);
+    assert(!k.up && byTap(k));
+    // Without a real keyboard the icon only shows and hides it, and a key is a program's.
+    erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
+    erhai_osk_put(&k, true, true);
+    erhai_osk_typed(&k);
+    assert(k.up);
+    erhai_osk_toggle(&k, true);
+    assert(!k.up && byTap(k));
+}
+
+// erhai-osk, ErhaiTouchKeyboard and the two numbers between them, from the locking of the screen on.
+struct Tablet {
+    bool shows;    // ErhaiTouchKeyboard's window comes before the lock screen
+    bool answers;  // its process is not stuck
+    bool hidden = false;  // by its hide key, and no finger came since
+    bool locked = true, word = true, session = false;  // the session says so later than loginwindow
+    ErhaiOskFacts facts = {};
+    uint64_t mode = 0, answer = 0, time = 0;
+    ErhaiOskRise ours = {};
+    ErhaiOskState system = ERHAI_OSK_LEAVE;
+
+    void decide() {
+        facts.loginOrLocked = erhai_osk_is_locked(word, session);
+        facts.touchSeen = mode && answer == mode;
+        facts.asked = erhai_osk_still_asked(facts);
+        const ErhaiOskMode touch = erhai_osk_target(facts).touch;
+        if (!mode || (mode & ERHAI_OSK_MODE_BITS) != touch) {
+            mode = ++time * (ERHAI_OSK_MODE_BITS + 1) | touch;
+            facts.touchSeen = false;
+            facts.waiting = facts.touchDevice;
+        }
+        system = erhai_osk_target(facts).system;
+    }
+
+    void tell() {
+        if (!facts.touchDevice || !answers) return;
+        const uint64_t said = erhai_osk_answer(&ours, mode, ours.up && shows);
+        if (!said) return;
+        answer = said;
+        facts.asked = erhai_osk_heard(facts.asked, mode, answer);
+    }
+
+    // Until nobody has anything left to say and nothing is waited for: the cover, and then a mode that comes of it.
+    void settle() {
+        for (;;) {
+            for (unsigned i = 0; i < 3; ++i) {
+                decide();
+                if (facts.touchDevice && answers) erhai_osk_set_mode(&ours, ErhaiOskMode(mode & ERHAI_OSK_MODE_BITS));
+                tell();
+            }
+            decide();
+            if (!facts.waiting && !facts.coverUnknown) return;
+            facts.waiting = facts.coverUnknown = false;
+        }
+    }
+
+    void finger() {
+        if (facts.touchDevice && answers) {
+            hidden = false;
+            erhai_osk_touched(&ours, true);
+        }
+        tell();
+        settle();
+    }
+
+    // There is a keyboard on the screen: the system's is on, or the window of ours is seen.
+    bool typing() const {
+        return system == ERHAI_OSK_ON || (facts.touchDevice && answers && ours.up && shows);
+    }
+
+    void check() const {
+        // Without a real keyboard there is one, unless it was hidden just now. Beside one it stays out of the way.
+        if (locked && !facts.keyboard && !hidden) assert(typing());
+        // With one, or hidden: a finger brings it.
+        Tablet touched = *this;
+        touched.finger();
+        if (locked) assert(touched.typing());
+    }
+
+    void step(unsigned what) {
+        switch (what) {
+            case 0: finger(); break;
+            case 1:  // the hide key
+                if (!(ours.up && shows && facts.touchDevice && answers && locked)) return;
+                hidden = true;
+                erhai_osk_put(&ours, false, false);
+                tell();
+                break;
+            case 2:  // the screenshot keys
+                hidden = false;
+                facts.asked = facts.asked == ERHAI_OSK_SYSTEM ? ERHAI_OSK_UP : ERHAI_OSK_SYSTEM;
+                break;
+            case 3:  // a keyboard comes or goes
+                hidden = false;
+                facts.keyboard = !facts.keyboard;
+                facts.cover = false;
+                if (facts.keyboard && (mode & ERHAI_OSK_MODE_BITS) == ERHAI_OSK_ALWAYS) facts.asked = ERHAI_OSK_UP;
+                break;
+            case 4:  // ErhaiTouchKeyboard ends, or starts
+                facts.touchDevice = !facts.touchDevice;
+                facts.waiting = false;
+                if (facts.touchDevice) mode = 0, ours = {};
+                break;
+            case 5:  // the display wakes, and the window comes before the lock screen no more, or again
+                shows = !shows;
+                tell();
+                break;
+            case 6:  // unlocked, with the focus in a text, and locked again
+                hidden = false;
+                locked = word = !locked;
+                session = false;
+                break;
+            case 7:  // another user's session was in front, which ends with loginwindow's word that this one is unlocked
+                word = false;
+                session = locked;
+                break;
+        }
+        const bool up = ours.up;
+        settle();
+        // A keyboard that connects by itself does not take away what is typed on.
+        if (what == 3 && locked && up && facts.keyboard && facts.touchDevice && answers && shows) assert(ours.up);
+        // Unlocking raises nothing.
+        if (what == 6 && !locked && facts.touchDevice && answers) assert(!ours.up);
+    }
+
+    void explore(unsigned depth) const {
+        check();
+        for (unsigned what = 0; depth && what < 8; ++what) {
+            Tablet next = *this;
+            next.step(what);
+            next.explore(depth - 1);
+        }
+    }
+};
+
+// Nobody is locked out (#1138): through every order of what can happen at a locked screen, whatever is believed of a real keyboard.
+static void testLocked() {
+    for (unsigned bits = 0; bits < 64; ++bits) {
+        Tablet tablet = {bool(bits & 1), bool(bits & 2)};
+        // As the desktop left it.
+        tablet.ours.mode = ERHAI_OSK_AUTO;
+        tablet.ours.up = tablet.ours.text = bits & 4;
+        tablet.facts.keyboard = tablet.facts.cover = bits & 8;
+        tablet.facts.coverUnknown = bits & 16;
+        tablet.facts.touchDevice = bits & 32;
+        tablet.settle();
+        // A keyboard that is there keeps ours down, and the system's too while ours waits for a finger.
+        if (tablet.facts.keyboard && tablet.facts.touchDevice && tablet.answers) assert(!tablet.ours.up && tablet.system == ERHAI_OSK_OFF);
+        tablet.explore(4);
+    }
+    // The window goes behind the lock screen without anything else happening: the next finger finds out.
+    Tablet tablet = {true, true};
+    tablet.facts.touchDevice = true;
+    tablet.settle();
+    assert(tablet.system == ERHAI_OSK_OFF && tablet.typing());
+    tablet.shows = false;
+    tablet.finger();
+    assert(tablet.system == ERHAI_OSK_ON);
+    // An answer to an earlier mode asks for nothing.
+    assert(erhai_osk_heard(ERHAI_OSK_NOTHING, 16 | ERHAI_OSK_FINGER, 8 | ERHAI_OSK_ALWAYS) == ERHAI_OSK_NOTHING);
 }
 
 static void testRise() {
     ErhaiOskRise k = {};
-    // By the icon alone beside a real keyboard: neither the focus nor a finger does anything.
-    erhai_osk_focused(&k, true);
-    erhai_osk_pressed(&k, false);
-    erhai_osk_looked(&k, false, true, true);
+    // Nothing but a finger raises it on a desktop: not the cover coming off, a Bluetooth keyboard going to sleep, or the unlocking
+    // of the screen.
+    for (const auto before : {ERHAI_OSK_AWAY, ERHAI_OSK_COVERED, ERHAI_OSK_BESIDE, ERHAI_OSK_FINGER, ERHAI_OSK_ALWAYS}) {
+        erhai_osk_set_mode(&k, before);
+        erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
+        assert(!k.up);
+    }
+    // For a text it goes with the text. Without one, by its icon, it stays until there was one.
+    erhai_osk_put(&k, true, true);
+    erhai_osk_left(&k);
     assert(!k.up);
-    k.up = true;
-    erhai_osk_focused(&k, false);
+    erhai_osk_put(&k, true, false);
+    erhai_osk_left(&k);
     assert(k.up);
-    // The cover comes off with the focus out of a text, and in one.
+    erhai_osk_touched(&k, true);
+    erhai_osk_tapped(&k, k.finger);
+    erhai_osk_left(&k);
+    assert(!k.up);
+    // The hide key is the last word on its finger (#1160), as are the next finger and a real keyboard. An answer may come late.
+    for (const auto after : {+[](ErhaiOskRise *r) { erhai_osk_touched(r, true); }, +[](ErhaiOskRise *r) { erhai_osk_put(r, false, false); },
+                             +[](ErhaiOskRise *r) { erhai_osk_set_mode(r, ERHAI_OSK_COVERED); }, +[](ErhaiOskRise *r) { erhai_osk_unwatch(r, r->finger); }}) {
+        erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
+        erhai_osk_put(&k, false, false);
+        erhai_osk_touched(&k, true);
+        const unsigned finger = k.finger;
+        after(&k);
+        const bool same = k.finger == finger;
+        erhai_osk_tapped(&k, finger);
+        assert(k.up == same);
+    }
+    // The end of an earlier finger's time is not that of the last one.
+    erhai_osk_touched(&k, true);
+    erhai_osk_unwatch(&k, k.finger - 1);
+    assert(k.watched);
+    erhai_osk_touched(&k, false);   // two of them, or the preference is off
+    assert(!k.watched);
+}
+
+// A tap on a line of a field whose box, caret and window the application tells, to change one thing of.
+static ErhaiOskLook tapped() {
+    ErhaiOskLook now = {};
+    now.fingers = 1;
+    now.x = 300;
+    now.y = 115;
+    now.after = 0.25;
+    now.text = now.same = now.here = true;
+    now.caret = now.before = {110, 107, 1, 16};
+    now.focus = ERHAI_OSK_FIELD;
+    now.box = {100, 100, 400, 30};
+    return now;
+}
+
+static bool raises(const ErhaiOskLook &now) {
+    return erhai_osk_tap(&now) == ERHAI_OSK_TAPS && erhai_osk_in_text(&now);
+}
+
+static void testLook() {
+    const auto with = [](auto change) { ErhaiOskLook now = tapped(); change(now); return raises(now); };
+    assert(raises(tapped()));
+    // A tap: one finger, lifted where it came down (#1129), and not a press.
+    assert(!with([](auto &n) { n.fingers = 2; }) && !with([](auto &n) { n.fingers = 0; }));
+    assert(!with([](auto &n) { n.moved = 11; }) && !with([](auto &n) { n.down = true; }));
+    ErhaiOskLook held = tapped();
+    held.down = true;
+    assert(erhai_osk_tap(&held) == ERHAI_OSK_NOT_YET);
+    held.after = 0.6;
+    assert(erhai_osk_tap(&held) == ERHAI_OSK_NO_TAP);
+    // In what takes text, on the window of the field, and on nothing over it.
+    assert(!with([](auto &n) { n.text = false; }) && !with([](auto &n) { n.here = false; }) && !with([](auto &n) { n.covered = true; }));
+    // Beside a field, however near the caret: its label, the title above a page. A low field has the room of a finger.
+    for (double y = 0; y < 300; ++y) {
+        assert(with([y](auto &n) { n.y = y; }) == (y >= 93 && y <= 137));
+        assert(with([y](auto &n) { n.y = y; n.box.height = 100; }) == (y >= 100 && y <= 200));
+    }
+    assert(!with([](auto &n) { n.x = 99; }) && !with([](auto &n) { n.x = 501; }));
+    // The caret is not told by some password fields.
+    assert(with([](auto &n) { n.caret = n.before = {}; }));
+
+    // The boxes of xterm.js and Monaco, which draw the text themselves, and no box: by the caret, once it is where the tap put it.
+    const auto untold = [](auto &n) { n.focus = ERHAI_OSK_UNTOLD; n.box = {}; };
+    for (const ErhaiOskRect box : {ErhaiOskRect{}, ErhaiOskRect{300, 110, 1, 16}, ErhaiOskRect{300, 110, 300, 1}})
+        assert(with([box](auto &n) { n.box = box; n.x = 112; }) && !with([box](auto &n) { n.box = box; }));
+    assert(with([&](auto &n) { untold(n); n.x = 112; }) && !with([&](auto &n) { untold(n); n.x = 112; n.after = 0.1; }));
+    // The tap brought the caret to its line, or the focus to this text; or changed nothing with the pointer for text there (#1142).
+    assert(with([&](auto &n) { untold(n); n.before.y = 300; }) && with([&](auto &n) { untold(n); n.same = false; }));
+    assert(!with([&](auto &n) { untold(n); n.before.y = 300; n.y = 200; n.beam = true; }));
+    assert(!with(untold) && with([&](auto &n) { untold(n); n.beam = true; n.y = 600; }));
+    assert(!with([&](auto &n) { untold(n); n.same = false; n.caret = {}; }));
+    assert(with([&](auto &n) { untold(n); n.same = false; n.y = 600; n.beam = true; }));
+    // A page that has the focus itself may not have told yet that nothing in it takes text.
+    const auto page = [](auto &n) { n.focus = ERHAI_OSK_PAGE; n.x = 112; };
+    assert(!with(page) && with([&](auto &n) { page(n); n.after = 0.6; }));
+}
+
+// The recorded taps, each judged at the times it was looked at.
+static void testTaps(const char *path) {
+    std::ifstream file(path);
+    std::string line, name;
+    ErhaiOskRise k = {};
+    double x = 0, y = 0;
+    bool wanted = false;
+    unsigned taps = 0;
+    const auto end = [&] {
+        if (!name.empty() && k.up != wanted) {
+            fprintf(stderr, "%s: %s\n", name.c_str(), k.up ? "raises the keyboard" : "does not raise the keyboard");
+            assert(false);
+        }
+    };
     erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
-    assert(!k.up);
-    erhai_osk_set_mode(&k, ERHAI_OSK_MANUAL);
-    erhai_osk_focused(&k, true);
-    erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
-    assert(k.up);
-    // From field to field, by a mouse as well once it is up (#945), but a mouse alone does not raise it.
-    erhai_osk_pressed(&k, true);
-    erhai_osk_focused(&k, true);
-    assert(k.up);
-    erhai_osk_focused(&k, false);
-    assert(!k.up);
-    erhai_osk_focused(&k, true);
-    assert(!k.up);
-    erhai_osk_pressed(&k, false);
-    erhai_osk_focused(&k, true);
-    assert(k.up);
-    // Hidden, then in the same text (#958): a scroll, a selection, a tap elsewhere in it, a tap in an empty field.
-    k.up = false;
-    erhai_osk_looked(&k, false, false, false);
-    erhai_osk_looked(&k, true, true, false);
-    assert(!k.up);
-    erhai_osk_looked(&k, false, true, false);
-    assert(k.up);
-    k.up = false;
-    erhai_osk_looked(&k, false, false, true);
-    assert(k.up);
-    // A look that comes after the focus has gone.
-    erhai_osk_focused(&k, false);
-    erhai_osk_looked(&k, false, true, true);
-    assert(!k.up);
-    // Locked: up whatever the focus, until hidden; then a finger brings it back, a mouse does not.
-    erhai_osk_set_mode(&k, ERHAI_OSK_ALWAYS);
-    erhai_osk_focused(&k, false);
-    assert(k.up);
-    k.up = false;
-    erhai_osk_set_mode(&k, ERHAI_OSK_ALWAYS);
-    erhai_osk_pressed(&k, true);
-    assert(!k.up);
-    erhai_osk_pressed(&k, false);
-    assert(k.up);
-    erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
-    assert(!k.up);
+    while (std::getline(file, line)) {
+        std::istringstream in(line);
+        std::string word;
+        if (line[0] == '#') continue;
+        if (line[0] == 't') {
+            end();
+            in >> word >> wanted >> x >> y;
+            std::getline(in, name);
+            erhai_osk_put(&k, false, false);
+            erhai_osk_touched(&k, true);
+            ++taps;
+            continue;
+        }
+        ErhaiOskLook now = {};
+        now.fingers = 1;
+        now.x = x;
+        now.y = y;
+        ErhaiOskRect &c = now.caret, &b = now.box;
+        in >> now.after >> now.down >> now.text >> now.same >> c.x >> c.y >> c.width >> c.height >> now.beam >> word >>
+            b.x >> b.y >> b.width >> b.height >> now.here >> now.covered;
+        assert(in);
+        static ErhaiOskRect before;
+        if (now.after == 0) before = c;
+        now.before = before;
+        now.focus = word == "field" ? ERHAI_OSK_FIELD : word == "page" ? ERHAI_OSK_PAGE : ERHAI_OSK_UNTOLD;
+        if (raises(now)) erhai_osk_tapped(&k, k.finger);
+    }
+    end();
+    assert(taps == 63);
 }
 
 // The system's keyboard through SEQUENCE: what is wanted, whether the preference is on, whether Assistive Control is
@@ -195,11 +487,15 @@ static void testSystemKeyboard() {
     }
 }
 
-int main() {
+int main(int, char **argv) {
     testDeviceClassification();
     testLetters();
-    testRules();
+    testDesktop();
+    testLocked();
+    testHands();
     testRise();
+    testLook();
+    testTaps(argv[1]);
     testSystemKeyboard();
     std::puts("osk policy PASS");
     return 0;

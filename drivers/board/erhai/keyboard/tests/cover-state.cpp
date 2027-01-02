@@ -44,9 +44,15 @@ int main() {
     assert(erhaiwire::touchpadStatus(status,3)==1 && erhaiwire::touchpadStatus(battery,4)==-1);
     erhaiwire::CoverBattery level;
     assert(level.percent==-1 && !erhaiwire::batteryStatus(status,3,level) && !erhaiwire::batteryStatus(battery,3,level));
-    assert(erhaiwire::batteryStatus(battery,4,level) && level.percent==80 && level.charge==0);
-    uint8_t charging[]={0x0e,2,100,0x1f}, absurd[]={0x0e,2,101,0};
-    assert(erhaiwire::batteryStatus(charging,4,level) && level.percent==100 && level.charge==1);
+    assert(erhaiwire::batteryStatus(battery,4,level) && level.percent==80 && !level.charging);
+    uint8_t charging[]={0x0e,2,87,0x3f}, full[]={0x0e,2,100,0x20}, empty[]={0x0e,2,0,0x30}, absurd[]={0x0e,2,101,0};
+    assert(erhaiwire::batteryStatus(charging,4,level) && level.percent==87 && level.charging);
+    assert(erhaiwire::batteryStatus(empty,4,level) && level.percent==0 && level.charging);
+    for(uint8_t state : {0x00,0x10,0x20}) {       // a cover without a battery
+        uint8_t none[]={0x0e,2,0,state};
+        assert(erhaiwire::batteryStatus(none,4,level) && !(level!=erhaiwire::CoverBattery{}));
+    }
+    assert(erhaiwire::batteryStatus(full,4,level) && level.percent==100 && !level.charging);
     assert(!erhaiwire::batteryStatus(absurd,4,level) && level.percent==100);
     // The host command is the vendor's 3a 03 11 01 00 in the standard frame.
     uint8_t tx[32];uint16_t crc;
@@ -66,6 +72,17 @@ int main() {
     assert(parser.junk==expected && parser.junkTail[(parser.junk-1)%16]==0xfe);
     feed(touch);
     assert(frames==4 && parser.touchHeaders==1 && parser.junk==expected);
+    // Undocumented command 0x32 (sub-command 0x0c) bypasses the 600 ms post-keystroke touchpad lockout.
+    uint8_t bypassTx[32];
+    const unsigned bypassSize=erhaiwire::emit(bypassTx,0x32,erhaiwire::touchpadKeyBypass,sizeof(erhaiwire::touchpadKeyBypass),crc);
+    const uint8_t bypassHeader[]={0xf1,erhaiwire::host,erhaiwire::cover,0x32,4,0xf1,2,0x0c,0};
+    assert(bypassSize==24);
+    for(unsigned i=0;i<8;++i)assert(bypassTx[i]==0x55);
+    for(unsigned i=0;i<sizeof(bypassHeader);++i)assert(bypassTx[8+i]==bypassHeader[i]);
+    for(unsigned i=0;i<bypassSize;++i)if(parser.push(bypassTx[i]))++frames;
+    assert(frames==5 && parser.frame[1]==erhaiwire::host && parser.frame[3]==0x32);
+    feed(cover(0x33,{0xf1,7,0x0c,1,2,3,4,5,6}));
+    assert(frames==6 && parser.frame[1]==erhaiwire::cover && parser.frame[3]==0x33 && parser.frame[4]==9 && parser.frame[5]==0xf1);
 
     // Cover attach state machine + development-only simulation override (-1 hardware, 0 detached, 1 attached).
     erhaiwire::AttachState attach{};

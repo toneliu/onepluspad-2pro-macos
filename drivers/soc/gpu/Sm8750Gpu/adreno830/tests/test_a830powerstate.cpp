@@ -116,10 +116,10 @@ static void testSlumberSequence()
     CHECK(!gPower.accessBegin(false));
     runFor(3000);
     CHECK(gHw.log.size()==logged && gStatus.slumber.back()[0]>=2);
-    /* Wake on submission: CX on, SMMU and timer restored (collapse), GMU at the submit boost, fence kept, lines on. */
+    /* Wake on submission: CX on, SMMU and timer restored (collapse), GMU at the level a submission wants, fence kept, lines on. */
     gOps.calls.clear();
     gPower.setTarget(1,2);
-    gPower.setWakeTargets(6,4,7,6);
+    gPower.setWakeTarget(6,4);
     gOps.lastSubmitted=gOps.retired=41;
     CHECK(gPower.acquire()==kIOReturnSuccess && gPower.phase()==A830PowerActive && gPower.holders()==1);
     const std::vector<std::string> wake={"cxPowerOn","smmuRestore","cxTimerSeed","gmuStart","cpStart","secureResume","irq:3f:on"};
@@ -173,12 +173,12 @@ static void testAhbTimeout()
 static void testTouchPrewake()
 {
     boot(full());
-    gPower.setWakeTargets(6,4,7,6);
+    gPower.setWakeTarget(6,4);
     runFor(300);
     CHECK(gPower.phase()==A830PowerSlumber);
     gPower.noteTouch();
     gPower.tick(gEnv.now);
-    CHECK(gPower.phase()==A830PowerActive && gPower.stats().touchWakes==1 && gOps.lastArgs.level==7 && gOps.lastArgs.bus==6);
+    CHECK(gPower.phase()==A830PowerActive && gPower.stats().touchWakes==1 && gOps.lastArgs.level==2 && gOps.lastArgs.bus==2);
     /* A touch while active only restarts the idle clock. */
     gEnv.now+=200000000ull;
     gPower.noteTouch();
@@ -332,7 +332,7 @@ static void testScreenRule()
     }
     /* P0 with the rule: the display on, it never sleeps. */
     boot(screenRule());
-    gPower.setWakeTargets(6,4,7,6);
+    gPower.setWakeTarget(6,4);
     gOps.lastSubmitted=gOps.retired=41;
     runFor(5000);
     CHECK(gPower.phase()==A830PowerActive && gOps.calls.empty() && !gPower.screenOff());
@@ -350,7 +350,7 @@ static void testScreenRule()
     gPower.noteTouch();
     runFor(500);
     CHECK(gPower.phase()==A830PowerSlumber && gPower.stats().touchWakes==0 && gOps.calls.empty());
-    /* A submission while dark: woken at the submit boost, the slumber again one quiet second after its release. */
+    /* A submission while dark: woken at the level a submission wants, the slumber again one quiet second after its release. */
     CHECK(gPower.acquire()==kIOReturnSuccess && gPower.phase()==A830PowerActive && !gPower.screenSlept());
     CHECK(gOps.lastArgs.level==6 && gOps.lastArgs.bus==4 && gOps.lastArgs.rsccWake && !gOps.lastArgs.cxLost);
     ++gOps.lastSubmitted;gOps.retired=gOps.lastSubmitted;
@@ -359,12 +359,12 @@ static void testScreenRule()
     CHECK(gPower.phase()==A830PowerActive);
     runFor(100);
     CHECK(gPower.phase()==A830PowerSlumber && gPower.screenSlept() && gPower.stats().screenEntries==2);
-    /* The display back: woken in the next tick at the touch boost, counted as a screen wake. */
+    /* The display back: woken in the next tick, counted as a screen wake. */
     gOps.calls.clear();
     gPower.setScreenOff(false,gEnv.now);
     gPower.tick(gEnv.now);
     CHECK(gPower.phase()==A830PowerActive && !gPower.screenSlept() && gPower.stats().screenWakes==1);
-    CHECK(gOps.lastArgs.level==7 && gOps.lastArgs.bus==6 && gOps.index("gmuStart")<gOps.index("cpStart") &&
+    CHECK(gOps.lastArgs.level==2 && gOps.lastArgs.bus==2 && gOps.index("gmuStart")<gOps.index("cpStart") &&
           gOps.count("cxPowerOn")==0 && gOps.count("secureResume")==1);
     /* On again: P0, no sleep however quiet; touches count as activity again. */
     runFor(3000);
@@ -501,17 +501,6 @@ static void testRecoveryInterface()
 }
 
 /* ---- the system suspend (A830Suspend.h) ---- */
-static void testSuspendTargets()
-{
-    CHECK(A830SuspendRailVlvl(0,A830ScanoutRunning,0x140)==0x140 && A830SuspendRailVlvl(0,A830ScanoutUnknown,0x40)==0x40);
-    CHECK(A830SuspendRailVlvl(0,A830ScanoutStopped,0x140)==0 && A830SuspendRailVlvl(0x180,A830ScanoutRunning,0x140)==0x180);
-    static const uint16_t cx[16]={0,0x10,0x30,0x38,0x40,0x60,0x80,0xc0,0xd0,0x100,0x120,0x140,0x150,0x180,0x1a0,0x1c0};
-    CHECK(A830SuspendRailHlvl(cx,16,15,0)==0 && A830SuspendRailHlvl(cx,16,15,0x140)==11);
-    CHECK(A830SuspendRailHlvl(cx,16,15,0x141)==12);   /* the first level reaching it */
-    CHECK(A830SuspendRailHlvl(cx,16,4,0x140)==4);     /* never above what is held */
-    CHECK(A830SuspendRailHlvl(cx,16,15,0x1d0)==15 && A830SuspendRailHlvl(nullptr,0,9,0x140)==9);
-}
-
 static void testSuspendMachine()
 {
     A830SuspendMachine m;
@@ -525,13 +514,13 @@ static void testSuspendMachine()
     CHECK(m.votesUpWanted() && !m.wakeWanted() && m.voteFailures==1);
     m.votesUpDone(true);
     CHECK(m.wakeWanted());
-    m.wakeDone(true,150000,100);
+    m.wakeDone(true,150000);
     CHECK(m.sleepWanted() && m.wakes==1 && m.overBound==1);
     /* The votes could not go down: the GPU still is, and only it comes back. */
     m.sleepDone(A830SuspendOk);
     m.votesDownDone(false);
     CHECK(m.wakeWanted() && !m.votesUpWanted());
-    m.wakeDone(false,0,100);
+    m.wakeDone(false,0);
     CHECK(m.sleepWanted() && m.wakeFailures==1 && m.wakes==1);
     m.sleepDone(A830SuspendLost);
     CHECK(m.refusals==1 && !m.votesDownWanted());
@@ -647,7 +636,6 @@ int main()
     testIfpc();
     testRecoveryInterface();
     testScreenRule();
-    testSuspendTargets();
     testSuspendMachine();
     testSuspend();
     testAccessBeginBackoffWakesDrain();

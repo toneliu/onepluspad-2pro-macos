@@ -36,6 +36,7 @@ struct ChargeModel {
     Levers levers;
     CellSample sample = {};           // the last good one
     bool online = false, portConnected = false, held = false, stallOff = false;
+    unsigned holdLevel = 0;           // the level in 0.01 % that Facts::chargeHold keeps, 0 none
     // At the charge limit a SUPERVOOC session stays open and carries the tablet (PumpWant::bypass), except while the
     // level crept up to limit + 1 %, until limit - 1 %, or the cell got too warm, until it is below cooledTemp.
     bool bypassCapped = false, bypassWarm = false;
@@ -77,6 +78,11 @@ struct ChargeModel {
     // Ours: 1 %, the step of a gauge that reports whole percent. An idle tablet takes less than SUPERVOOC's least 1 A.
     static constexpr unsigned kBypassDelta = 100;
     static bool validLimit(unsigned n) { return n == 0 || (n >= kLimitMin && n <= kLimitMax); }
+    // Where charging stops, in 0.01 %: the lower of the user's limit and the held level, 0 for neither.
+    unsigned endLevel(const Facts &f) const {
+        const unsigned user = validLimit(f.limit) && f.limit < kLimitMax ? f.limit * 100 : 0;
+        return holdLevel && (!user || holdLevel < user) ? holdLevel : user;
+    }
     bool full() const { return online && cell.charged(sample.soc); }
     bool raised(const Facts &f) const { return online && supply.raisedPath() && supply.risen(f); }
     // The input is changing: a 9 V request taken while VBUS is not there
@@ -101,6 +107,11 @@ struct ChargeModel {
     // its reset as one, or a pump tail, does.
     bool computerPort(const Facts &f) const {
         return classify(f, fixedMv).computerPort && !supply.pump.evidence && !cell.ffc();
+    }
+    // Asleep, nothing ends a charge at full, follows the temperature regions or gives back an input that a test holds off. A
+    // computer port, a full or held battery do not need it.
+    bool needsAwake(const Facts &f) const {
+        return !f.stop && (f.inputSuspend || (online && !computerPort(f) && !full() && !held));
     }
 
     // The channel was rebuilt: the firmware kept its state, the replies were
@@ -130,6 +141,7 @@ struct ChargeModel {
         const Write w = levers.pending;
         levers.inFlight = false;
         last = w; lastResult = result;
+        if (levers.pumped) { levers.pumped = false; return; }
         if (!result) {
             levers.applied[w.lever] = {true, w.value};
             if (w.lever == Aicl) supply.aiclDone = true;
@@ -168,19 +180,25 @@ struct ChargeModel {
         // session closes, nothing is written.
         const bool hold = edges(f, s, now);
         if (detaching && f.usb.known && !supply.pump.open && !supply.pump.closing) {
-            if (!keepTail()) endAttachment(f, now);
+            if (!keepTail()) endAttachment(now);
             else if (!holdSince) detaching = false;    // back, with its tail
         }
         ppsCaps(f, s);
         if (hold) { bypassActive = false; publish(now); return {}; }
+        if (!online || !f.chargeHold) {
+            if (holdLevel) held = false;   // the hysteresis was the hold's, not the limit's
+            holdLevel = 0;
+        } else if (!holdLevel && f.battery.known) {
+            holdLevel = f.battery.capacity;
+        }
+        const unsigned end = endLevel(f);
         if (f.battery.known)
-            held = validLimit(f.limit) && f.limit && f.limit < kLimitMax &&
-                (f.battery.capacity >= f.limit * 100 || (held && f.battery.capacity >= (f.limit - kLimitDelta) * 100));
+            held = end && (f.battery.capacity >= end || (held && f.battery.capacity + kLimitDelta * 100 >= end));
         if (!online || !held) {
             bypassCapped = bypassWarm = false;
         } else if (f.battery.known) {
-            if (f.battery.capacity >= f.limit * 100 + kBypassDelta) bypassCapped = true;
-            else if (f.battery.capacity <= f.limit * 100 - kBypassDelta) bypassCapped = false;
+            if (f.battery.capacity >= end + kBypassDelta) bypassCapped = true;
+            else if (f.battery.capacity + kBypassDelta <= end) bypassCapped = false;
             if (f.battery.temp < PumpRoute::cooledTemp) bypassWarm = false;
             else if (f.battery.temp >= PumpRoute::warmTemp && !pumpCell(f)) bypassWarm = true;
         }
@@ -250,6 +268,16 @@ struct ChargeModel {
         return w;
     }
 
+    // A pump session in the charger firmware writes through the same channel, when a decision left it free. The session
+    // keeps its own account of the answers.
+    Write take(const Write &w) {
+        if (!w.valid || levers.inFlight || levers.script.active()) return {};
+        levers.inFlight = levers.pumped = true;
+        levers.pending = w;
+        levers.scripted = pendingOffline = false;
+        return w;
+    }
+
 private:
     void recordPpsPair() {
         if (ppsScript != PpsScript::Entry && ppsScript != PpsScript::Request) return;
@@ -288,6 +316,7 @@ private:
         pumpWant.ppsMa = pumpWant.ppsEntered && ma.known ? uint16_t(ma.value) : 0;
         pumpWant.ppsRefused = pps && r.pps.refused;
         pumpWant.bypass = bypass;
+        pumpWant.confirmed = online && r.evidence;
         pumpWant.buckSampled = false;
         pumpWant.buckUA = 0;
     }
@@ -360,7 +389,8 @@ private:
                     bypassWarm = true;
             }
             // The far end of the cable can move to another port within the hold: one that stays silent is not the brick.
-            if (svooc && st.end == PumpStatus::Declined && !st.responded) r.evidence = false;
+            if (svooc && st.end == PumpStatus::Declined && !st.responded && r.failures >= PumpRoute::silentSessions)
+                r.evidence = false;
         }
         if (r.open) {
             if (inOpen && st.end != PumpStatus::Running) withdraw(now);
@@ -412,7 +442,8 @@ private:
     // source without power may come back as another one, hours later.
     bool keepTail() const { return supply.pump.tail && supply.pump.tailKind == PumpWant::Svooc; }
     void noteSvoocEvidence(const Facts &f) {
-        if (!online) return;
+        // With VBUS back, a session still closing reports about the source before the reset.
+        if (!online || (detaching && !holdSince)) return;
         PumpRoute &r = supply.pump;
         const PumpStatus &st = f.pump;
         const bool fresh = st.seen == pumpWant.sequence || (r.open && st.seen == r.openSeq);
@@ -425,14 +456,14 @@ private:
     // Kept until removal: a protection lock, failures with their backoff, and
     // SUPERVOOC evidence across a 3 s vooc_online_keep VBUS dip while the
     // plug stays in (c4a700495bb7).
-    void endAttachment(const Facts &f, uint64_t now) {
+    void endAttachment(uint64_t now) {
         const PumpRoute old = supply.pump;
         PumpRoute &r = supply.pump;
         r = {};
         r.blocked = old.blocked;
         r.backoff = old.backoff; r.failures = old.failures; r.retryAt = old.retryAt;
         r.detected = old.detected; r.detectedAt = old.detectedAt;
-        r.evidence = old.evidence && voocKeepActive(f, now);
+        r.evidence = old.evidence;
         // ... and its retry, also from 9 V where only a reason brings the pump back.
         r.once = old.backoff;
         nextAttachment(now);
@@ -787,6 +818,8 @@ private:
         }
         const bool out = unplugged(f);
         if (out) voocOnlineKeepUntil = 0;
+        // After the hold it may be another source that comes back.
+        if (holdSince && !voocKeepActive(f, now)) supply.pump.evidence = false;
         if (!f.usb.known) return holdSince != 0;
         if (s.online == online) {
             // VBUS is back after a pump source's reset; the firmware saw a removal.
@@ -839,8 +872,7 @@ private:
         supply.unplug(now);
         if (cell.phase == Cell::Off) return false;
         releasing = true;
-        releaseEnable = cell.phase != Cell::Full && !cell.overVoltage &&
-            cell.tempRegion > 0 && cell.tempRegion < 8 && !held;
+        releaseEnable = cell.phase != Cell::Full && !cell.overVoltage && cell.tempRegion > 0 && cell.tempRegion < 8;
         return false;
     }
 
@@ -860,6 +892,9 @@ private:
             cell.update(sample, now);
             cell.chargeTime(now);
         } else {
+            // A charge that ended, at full or in a pump session's tail, keeps the pumps off. 1 % down it is over.
+            if ((cell.phase == Cell::Full || supply.pump.tail) && f.battery.capacity + kBypassDelta <= endLevel(f))
+                cell.recharge(now);
             // qcom_battmgr_buck_tick under a user hold: regions and limits only.
             cell.temperature(sample.temp);
             cell.normalLimits(sample);
@@ -924,7 +959,7 @@ private:
         c.phase = Cell::Normal; c.disable = true; c.fvMv = c.normalFvMv; c.fccMa = 0;
         cellPlan(c, true, p);
         p.disableFirst = !levers.applied[ChgEn].known || !levers.same(Fv, floatMv(c.normalFvMv));
-        p.enable = {true, releaseEnable && levers.same(Fv, floatMv(c.normalFvMv))};
+        p.enable = {true, releaseEnable && !held && levers.same(Fv, floatMv(c.normalFvMv))};
     }
 
     // Battery-side limit: during a PPS session the session's cell row

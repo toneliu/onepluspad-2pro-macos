@@ -19,9 +19,13 @@ constexpr uint32_t kLatchUs = 84000;   // msm dpu_encoder_phys.h KICKOFF_TIMEOUT
 // INTF_CONFIG2 (sde_hw_intf_setup_timing_engine for DPU 12): the peripherals latch with the flush, and at INTF_PROG_DR_START's line.
 constexpr uint32_t kDynamicRefresh = 1u << 24 | 1u << 28;
 
-// The next frame's fetch starts on the second line of the front porch, where the boot loader has it. sde_encoder_phys_vid.c's
+// The next frame's fetch starts as long before its sync as the boot loader has it in the first mode, on the second line of that front
+// porch: a longer porch (60 Hz) leaves the time before it to frames that are still being drawn. sde_encoder_phys_vid.c's
 // programmable_fetch_get_num_lines() comes to the same line at 144 and 90 Hz, where the front porch is all there is to add.
-constexpr unsigned fetchLine(const cold::LinkTiming &t) { return t.vtotal - t.vfp + 1; }
+constexpr unsigned fetchLine(const cold::LinkTiming &t)
+{
+  return t.vtotal - (t.vfp < kModes[0].vfp ? t.vfp : kModes[0].vfp) + 1;
+}
 
 // sde_hw_intf_avr_setup extends the frame by whole lines before converting to pixel clocks.
 constexpr uint32_t stillPeriod(const cold::LinkTiming &t, unsigned hz)
@@ -105,6 +109,17 @@ const char *change(Io &io, unsigned ctl, const Mode &from, const Mode &to)
   }
   const uint32_t runs = scanoutKbps(why ? from : to);
   if (runs < scanoutKbps(from) || runs < scanoutKbps(to)) io.bandwidth(runs);
+  return why;
+}
+
+// A panel that is scanned out goes from `mode` to the one asked for by change(from, to). One that fails is asked for no more, so that
+// `asked` is what macOS may be told: the mode the panel runs in, or takes as it wakes.
+template <class Change>
+const char *take(unsigned &mode, unsigned &asked, Change change)
+{
+  const char *why = asked == mode ? nullptr : change(kModes[mode], kModes[asked]);
+  if (why) asked = mode;
+  else mode = asked;
   return why;
 }
 

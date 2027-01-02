@@ -43,24 +43,18 @@ static void guard(void)
     SgGuard g;
     SgConfig c;
     sg_defaults(&c);
-    c.settle_ms = 5000;
     sg_init(&g, &c);
     SgDsp d = healthy();
-    // nothing before the DSP and its charger domain are up, and not before they settled
+    // nothing before the DSP and its charger domain are up
     d.dsp_up = 0;
     CHECK(sg_observe(&g, &d, 1000) == SG_WAIT && !sg_may_request(&g, 1000));
     d = healthy();
     d.charger_state = 0;
     CHECK(sg_observe(&g, &d, 2000) == SG_WAIT);
-    d = healthy();
-    CHECK(sg_observe(&g, &d, 3000) == SG_WAIT && !sg_may_request(&g, 3000));
-    d.charger_state = 0;   // the charger domain went down: the settling starts over
-    CHECK(sg_observe(&g, &d, 10000) == SG_WAIT);
+    CHECK(!sg_may_request(&g, 2000));
     d.charger_state = SG_CHARGER_UP;
-    CHECK(sg_observe(&g, &d, 11000) == SG_WAIT);
-    CHECK(sg_observe(&g, &d, 11000 + c.settle_ms - 1) == SG_WAIT);
-    CHECK(sg_observe(&g, &d, 11000 + c.settle_ms) == SG_RUN);
-    uint64_t t = 11000 + c.settle_ms;
+    uint64_t t = 11000;
+    CHECK(sg_observe(&g, &d, t) == SG_RUN);
     // the bucket: 8 at once, then 4 per second
     for (unsigned i = 0; i < c.bucket; ++i) CHECK(sg_may_request(&g, t));
     CHECK(!sg_may_request(&g, t));
@@ -78,16 +72,15 @@ static void guard(void)
     // the backoff saturates at 64 s
     sg_init(&g, &c);
     sg_observe(&g, &d, 0);
-    sg_observe(&g, &d, c.settle_ms);
-    t = c.settle_ms;
+    t = 0;
     for (unsigned i = 0; i < 40; ++i) {t += 180000; sg_result(&g, 0, t);}
     CHECK(g.state == SG_BACKOFF && g.backoff_ms == c.backoff_max_ms);
-    // the fatal bit, a crash reason, the charger domain or the link down: wait for them; a new generation of either: settle again
+    // the fatal bit, a crash reason, the charger domain or the link down: wait for them; a new generation of either starts over
     for (int k = 0; k < 6; ++k) {
         sg_init(&g, &c);
         d = healthy();
-        sg_observe(&g, &d, 0);
-        CHECK(sg_observe(&g, &d, c.settle_ms) == SG_RUN);
+        CHECK(sg_observe(&g, &d, 0) == SG_RUN);
+        CHECK(sg_may_request(&g, 0));
         static const char reason[] = "err_qdi.c:1215:EF:qsh_process:0x4:UTIMER_CLIENT_4:0x1000002f:sns_watchdog.c:84";
         if (k == 0) d.fatal = 1;
         if (k == 1) d.crash = reason;
@@ -96,31 +89,25 @@ static void guard(void)
         if (k == 4) d.link_generation++;
         if (k == 5) d.dsp_up = 0;
         static const int want[] = {SG_REASON_FATAL, SG_REASON_CRASH, SG_REASON_NONE, SG_REASON_CHARGER, SG_REASON_NONE, SG_REASON_LINK};
-        CHECK(sg_observe(&g, &d, c.settle_ms + 5) == SG_WAIT && g.reason == want[k]);
+        CHECK(sg_observe(&g, &d, 5) == (want[k] == SG_REASON_NONE ? SG_RUN : SG_WAIT) && g.reason == want[k]);
+        CHECK(g.requests == (want[k] == SG_REASON_NONE ? 0u : 1u));
         CHECK(sg_serve_files(&g) == (want[k] == SG_REASON_NONE));
         d.fatal = 0;
         d.crash = NULL;
         d.charger_state = SG_CHARGER_UP;
         d.dsp_up = 1;
-        CHECK(sg_observe(&g, &d, 2 * c.settle_ms + 5) == SG_RUN);
+        CHECK(sg_observe(&g, &d, 10) == SG_RUN);
     }
-    // a DSP that is already dead is never touched, not even before the settling
+    // a DSP that is already dead is never touched
     sg_init(&g, &c);
     d = healthy();
     d.fatal = 1;
     CHECK(sg_observe(&g, &d, 0) == SG_WAIT && g.reason == SG_REASON_FATAL);
-    // the charger may restart before we start (Sm8750Power's own business): we only begin from its newest generation
-    sg_init(&g, &c);
-    d = healthy();
-    sg_observe(&g, &d, 0);
-    d.charger_ups = 2;   // a new generation: the settling starts over
-    CHECK(sg_observe(&g, &d, c.settle_ms) == SG_WAIT && sg_observe(&g, &d, 2 * c.settle_ms - 1) == SG_WAIT);
-    CHECK(sg_observe(&g, &d, 2 * c.settle_ms) == SG_RUN && g.charger_ups0 == 2);
     CHECK(sg_crash_is_sensors("err_qdi.c:EF:qsh_process:0x4") && sg_crash_is_sensors("sns_watchdog.c:84:thread idx 1"));
     CHECK(!sg_crash_is_sensors("charger_pd: battmngr") && !sg_crash_is_sensors(NULL));
     for (int s = 0; s <= SG_BACKOFF; ++s) CHECK(strcmp(sg_state_name(s), "?"));
     for (int r = 0; r <= SG_REASON_LINK; ++r) CHECK(strcmp(sg_reason_name(r), "?"));
-    printf("PASS guard: waiting, settling, tokens, backoff, what makes it wait\n");
+    printf("PASS guard: waiting, tokens, backoff, what makes it wait\n");
 }
 
 // ---------------------------------------------------------------- policy
@@ -153,30 +140,24 @@ static void policy(void)
         if (poses[i].edge == PS_EDGE_NONE) CHECK(state == SNO_FACE_UP);
     }
     CHECK(!strcmp(ps_edge_name(PS_EDGE_LEFT), "left") && !strcmp(ps_edge_name(PS_EDGE_NONE), "none"));
-    // rotation: the cover forces the normal landscape at once; detached, an edge must settle; the lock keeps; flat keeps
+    // rotation: an edge must settle; the lock keeps; flat keeps
     PsRotationConfig rc;
     PsRotation r;
     ps_rotation_defaults(&rc);
     ps_rotation_init(&r);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 1, 0, 0) == 0);          // attached: normal, whatever the sensor says
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 1, 0, 5000) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 0, 6000) == -1);      // detached: the edge settles first
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 0, 6599) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 0, 6600) == 90);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_NONE, 0, 0, 7000) == -1);      // laid flat: keep 90
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 0, 7100) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 0, 7700) == 180);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 7710) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 8310) == -1);     // settled, but within a second of the last rotation
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 8700) == 270);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 1, 9000) == -1);       // locked
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 1, 20000) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 0, 20001) == 0);       // unlocked: the settled edge applies
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 30000) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 1, 0, 30700) == -1);    // attached while already normal: nothing to do
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 30800) == -1);    // detached again: settles afresh
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 31400) == 270);
-    printf("PASS policy: SSC axes to the panel's edges, rotation with the cover and the lock\n");
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 6000) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 6599) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 6600) == 90);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_NONE, 0, 7000) == -1);      // laid flat: keep 90
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 7100) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 7700) == 180);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 7710) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 8310) == -1);     // settled, but within a second of the last rotation
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 8700) == 270);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 1, 9000) == -1);       // locked
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 1, 20000) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 20001) == 0);       // unlocked: the settled edge applies
+    printf("PASS policy: SSC axes to the panel's edges, rotation with the lock\n");
 }
 
 // ---------------------------------------------------------------- QMI and SNS against libqmi / libssc
@@ -426,7 +407,7 @@ static void fastrpc(void)
     memset(arena, 0, SSR_ARENA_BYTES);
     uint8_t *shadow = malloc(SSR_SHADOW_BYTES);
     CHECK(shadow);
-    const SsrConfig cfg = {arena, ARENA_PA, SSR_ARENA_BYTES, bounce, 5, PS_CONTEXT_BANK, 0, 0, 0, 0, shadow};
+    const SsrConfig cfg = {arena, ARENA_PA, SSR_ARENA_BYTES, bounce, 5, PS_CONTEXT_BANK, 0, 0, shadow};
     clock_ms = 1;
     ssr_core_init(&core, &ops, &cfg);
     ssr_core_channel(&core, 1);
@@ -743,8 +724,8 @@ static void client(void)
            "error events, junk\n");
 }
 
-// ---------------------------------------------------------------- health -> guard, the arena
-static void health_arena(void)
+// ---------------------------------------------------------------- health -> guard
+static void health(void)
 {
     Sm8750AdspHealth h;
     memset(&h, 0, sizeof h);
@@ -765,41 +746,7 @@ static void health_arena(void)
     h.version = SM8750_ADSP_HEALTH_VERSION + 1;   // another contract: a fatal sign, never up
     d = sensors_dsp_of(&h);
     CHECK(d.fatal && !d.dsp_up);
-    const char *why = NULL;
-    // the default: the sensors' slice of the CDSP carveout, exactly the arena's size, the whole of it
-    CHECK(PS_ARENA_DEFAULT == 0x9d200000ull && SM8750_DSP_MEMORY_SENSORS_BYTES == SSR_ARENA_BYTES);
-    CHECK(ps_arena_check(PS_ARENA_DEFAULT, SSR_ARENA_BYTES, &why) == 0 && !why);
-    CHECK(SM8750_DSP_MEMORY_SENSORS + SM8750_DSP_MEMORY_SENSORS_BYTES == SM8750_DSP_MEMORY_AUDIO);
-    CHECK(SM8750_DSP_MEMORY_AUDIO + SM8750_DSP_MEMORY_AUDIO_BYTES == SM8750_DSP_MEMORY_SPARE);
-    CHECK(SM8750_DSP_MEMORY_SPARE + SM8750_DSP_MEMORY_SPARE_BYTES == SM8750_DSP_MEMORY_BASE + SM8750_DSP_MEMORY_BYTES);
-    CHECK(ps_arena_check(PS_ARENA_DEFAULT + 0x1000, SSR_ARENA_BYTES, &why) && strstr(why, "audio slice"));
-    CHECK(ps_arena_check(SM8750_DSP_MEMORY_SPARE, 0x1000, &why) && strstr(why, "spare slice"));
-    // the users named in the task: the console mailbox, the GPU's ZAP, Sm8750Video, the ADSP's carveouts
-    CHECK(ps_arena_check(0x9cb00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "cvp"));
-    CHECK(ps_arena_check(0x9d1ff000ull, 0x2000, &why) && strstr(why, "cvp"));   // the page below the default
-    CHECK(ps_arena_check(0x9b09a000ull, 0x1000, &why) && strstr(why, "gpu-micro-code"));
-    CHECK(ps_arena_check(0x9c300000ull, SSR_ARENA_BYTES, &why) && strstr(why, "video"));
-    CHECK(ps_arena_check(0x9ee00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
-    CHECK(ps_arena_check(0x9ed80000ull, 0x1000, &why) && strstr(why, "q6-adsp-dtb"));
-    CHECK(ps_arena_check(0x82380000ull, 0x1000, &why) && strstr(why, "adsp-mhi"));
-    // and the rest of the table
-    CHECK(ps_arena_check(0xa0000800ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "not whole 4 KiB pages"));
-    CHECK(ps_arena_check(0x40000000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "below DRAM"));
-    CHECK(ps_arena_check(0xfff00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "4 GiB"));
-    CHECK(ps_arena_check(0x8c0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "4 GiB"));
-    CHECK(ps_arena_check(0x80800000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "gunyah-hyp"));
-    CHECK(ps_arena_check(0xfc000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "vm"));
-    CHECK(ps_arena_check(0xf3900000ull, SSR_ARENA_BYTES, &why) && strstr(why, "trust-ui-vm"));
-    CHECK(ps_arena_check(0xa7000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "outside sensor allocation"));
-    CHECK(ps_arena_check(0xa9000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "outside sensor allocation"));
-    CHECK(ps_arena_check(0x9b300000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "camera"));
-    CHECK(ps_arena_check(0xe0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "outside sensor allocation"));
-    CHECK(ps_arena_check(0xa0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
-    for (unsigned i = 0; i < ps_reserved_count; ++i) {          // each entry refuses its own first page, and none touches the default
-        CHECK(ps_arena_check(ps_reserved[i].base & ~0xfffull, 0x1000, &why) && why);
-        CHECK(ps_reserved[i].base + ps_reserved[i].bytes <= PS_ARENA_DEFAULT || ps_reserved[i].base >= PS_ARENA_DEFAULT + SSR_ARENA_BYTES);
-    }
-    printf("PASS health and arena: Sm8750Power's report as the guard reads it, the arena's refusals\n");
+    printf("PASS health: Sm8750Power's report as the guard reads it\n");
 }
 
 int main(void)
@@ -809,7 +756,7 @@ int main(void)
     qmi_sns();
     fastrpc();
     client();
-    health_arena();
+    health();
     printf("PASS Sm8750Sensors board tests: %u checks\n", checks);
     return 0;
 }

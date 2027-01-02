@@ -78,6 +78,12 @@ acoustic-id = 44
 # RES_FSDIF (0x52) has no board override and retains its inherited value.
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
+[usb.gadget]
+# The development gadget's USB name, and the MAC addresses of its network but their last byte. Locally administered, derived
+# from nothing on the tablet.
+name = "erhai"
+mac = "02:50:49:41:4e"
+
 [usb.host]
 # SBU and D+/D- switch (qcom,wcd9395-usbss) on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B.
 sbu_i2c_address = 0x0e
@@ -143,6 +149,11 @@ hz = 90
 horizontal_per_link = [210, 80, 160]
 vertical = [26, 2, 52]
 
+[[display.panel.modes]]
+hz = 60
+horizontal_per_link = [50, 32, 64]
+vertical = [2684, 2, 230]
+
 # Linux sm8750-erhai.dts panel@0 and panel-novatek-nt36536.c csot_xn242_power_on/_power_off/_reset/_on/_off: vddio is L12B (RPMh
 # "ldob12", panel and touch only), the LCD bias OUTP/OUTN of the master KTZ8868 is switched by gpio111 / gpio14 (its bias follows
 # the pins; HWEN and the bias voltages stay as the backlight left them), reset gpio98 is active low and shared with the touch die.
@@ -168,6 +179,8 @@ sleep_in_ms = 65
 # Vendor 0x610 and product 0x8750 match the DisplayVendorID-610 override directory.
 vendor_id = 0x610
 product_id = 0x8750
+# The display's identity in macOS's saved arrangements.
+uuid = "4E474F50-4449-5350-0000-000000008750"
 logical_sizes = [[1908, 1350], [1696, 1200], [1484, 1050], [1272, 900], [1060, 750]]
 
 # The DisplayPort output of the USB-C port. The panel has mixers 0 to 3 with their DSPPs.
@@ -297,10 +310,6 @@ smem_size = 0x200000
 mutex = 0x01f43000
 ipcc = 0x00406000
 aoss = 0x0c300000
-rsc_drv = 0x16520000
-rsc_tcs_offset = 0xd00
-cmd_db = 0x81c60000
-cmd_db_size = 0x20000
 # The SoCCP's carveout (sm8750.dtsi soccp_mem); its D-state register is the kernel's (sm8750_soccp_dstate).
 soccp_base = 0x9ec00000
 soccp_size = 0x180000
@@ -315,8 +324,11 @@ pcm_stream_groups = [[0x1001, 0x80], [0x1041, 0x20]]
 i2c_pins = [[72, 73], [80, 81]]
 # Each bus has amplifiers at 0x34, 0x35, 0x36 in ascending address order.
 amp_channels = [[3, 1, 5], [0, 2, 6]]
-tdm_pins = [121, 122, 123, 124]
-tdm_slots = 8
+# Their registers, by channel: the stock ACF in firmware/vendor.
+amp_profile = "audio/aw88261_acf.bin"
+# The secondary audio interface as TDM: bit clock, data out, frame sync, data in.
+link_pins = [121, 122, 123, 124]
+link_slots = 8
 slot_width = 32
 sample_rate = 48000
 # AudioReach MFC Q14 mixing table from the board speaker topology.
@@ -441,9 +453,10 @@ default_level = 913
 [desktop]
 # Keyboard types written to /Library/Preferences/com.apple.keyboardtype.plist, keyed
 # "<ProductID>-<VendorID>-0" (40 = ANSI), so Keyboard Setup Assistant does not stop the first
-# login: the cover keyboard (OnePlus 8921:14441) and the development gadget's USB keyboard
-# (UniXNU 6900:20565, development builds only).
-keyboard_types = { "14441-8921-0" = 40, "20565-6900-0" = 40 }
+# login or pop up on Bluetooth reconnect: the cover keyboard (OnePlus 8921:14441), the
+# OnePlus Pencil (Maxeye 13066:1, which exposes BLE HID usage 1/6), and the development
+# gadget's USB keyboard (UniXNU 6900:20565, development builds only).
+keyboard_types = { "14441-8921-0" = 40, "1-13066-0" = 40, "20565-6900-0" = 40 }
 
 [keyboard]
 # Absolute axis limits and resolution from oneplus-pogo-keyboard.c, linux-sm8750 658c139dd9f3.
@@ -520,7 +533,10 @@ tx_offset2 = [0, 0, 0, 0, 0]
 tx_lane = [255, 1, 2, 0, 0]
 micbias_mv = 2700
 adc_gain = 13
-decimator_gain_db = 28
+# What the decimator clips stays clipped. "Hey Siri" hears the sound at the decimator's gain; recordings have recording_gain_db in
+# all at full input volume, the decimator's share included.
+decimator_gain_db = 8
+recording_gain_db = 28
 # Fixed analog paths: AMIC, ADC, micbias, TX decimator (zero-based).
 paths = [[1, 1, 1, 0], [5, 4, 3, 1]]
 # Linux leaves the BOB buck-boost output at the existing system set point.
@@ -541,11 +557,26 @@ gpio_vol_up_bit = 0x00
 near_volume_bit = 0x02
 
 [touch]
-# Linux sm8750-erhai.dts nt36536@0: the SE4 pins (MISO, MOSI, CLK, CS), driven as GPIO, spi-max-frequency and the interrupt.
+# Linux sm8750-erhai.dts nt36536@0: the SE4 pins (MISO, MOSI, CLK, CS), spi-max-frequency and the interrupt.
 tlmm = 0x0f100000
 spi_pins = [48, 49, 50, 51]
 irq = 162
 spi_max_hz = 12000000
+
+[touch.engine]
+# QUPv3_1 SE4 (sm8750.dtsi spi4), its clocks in gcc-sm8750.c, and the wrapper's stream in the apps SMMU.
+engine = 0x00a90000
+gcc = 0x00100000
+vote_register = 0x52008
+wrapper_votes = 0x3c0000
+engine_vote = 0x4000000
+engine_votes = 0x1fc00000
+engine_rcg = 0x183dc
+smmu = 0x15000000
+smmu_size = 0x100000
+wrapper_sid = 0xa3
+# m-ahb, s-ahb, core, core2x and the engine's.
+branches = [0x23140, 0x23144, 0x23148, 0x2315c, 0x183cc]
 
 [rtc]
 # Linux sm8750-erhai.dts: pmk8550_sdam_2 rtc-offset@bc.
@@ -651,31 +682,50 @@ spmi-channels = 0x0c500000
 
 # Hardware reference: linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2, sm8750-erhai.dts.
 [camera]
-rear_address = 0x36
-rear_sda = 115
-rear_scl = 116
-rear_mclk = 1
-rear_mclk_gpio = 90
-rear_reset_ppid = 0x88c
-rear_phy = 4
-rear_link_hz = 600000000
-rear_lens_address = 0x0c     # CN3927 focus motor
-rear_eeprom_address = 0x50
-front_address = 0x10
-front_sda = 4
-front_scl = 5
-front_mclk = 4
-front_mclk_gpio = 93
-front_reset_gpio = 7
-front_phy = 5
-front_link_hz = 368000000
-mclk_hz = 24000000
-lanes = 4
-# cmd-db name, SPMI SID, LDO number, minimum millivolts
-rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
-         ["ldob4", 1, 4, 1800], ["ldob11", 1, 11, 1200], ["ldob16", 1, 16, 2800],
-         ["ldob9", 1, 9, 2800],
-         ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
+chips = ["SmartSens.h"]          # the headers with the SensorChip of each `chip` below
+
+# cmd-db name = [SPMI SID, LDO number, millivolts to ask for, highest millivolts to accept]. RPMh runs a rail at the highest of its
+# voters' requests. A PHY's rail also feeds other PHYs, whose requests are theirs to make: it has no fourth number.
+[camera.rails]
+ldoi1 = [8, 1, 1200, 1200]
+ldob4 = [1, 4, 1800, 1800]
+ldob16 = [1, 16, 2800, 2800]
+ldob11 = [1, 11, 1200, 1200]
+ldob9 = [1, 9, 2800, 3008]       # some units read 2960; 3008: Linux sm8750-mtp.dts, vreg_l9b_2p9; the CN3927 takes 2.3 to 5.5 V
+ldog3 = [6, 3, 1200]
+ldof1 = [5, 1, 880]
+ldoi3 = [8, 3, 880]
+
+[[camera.sensor]]
+position = "rear"
+chip = "SC1300CS"
+bus = "cci"
+address = 0x36
+sda = 115
+scl = 116
+mclk = 1
+mclk_gpio = 90
+reset_ppid = 0x88c
+phy = 4
+mount = 180                      # degrees clockwise that set the picture upright with the device's top edge up
+supplies = { dovdd = "ldob4", dvdd = "ldoi1", avdd = "ldob16" }
+phy_supplies = ["ldoi3", "ldog3"]
+lens = { address = 0x0c, eeprom = 0x50, supply = "ldob9" }   # CN3927 focus motor
+
+[[camera.sensor]]
+position = "front"
+chip = "SC820CS"
+bus = "gpio"
+address = 0x10
+sda = 4
+scl = 5
+mclk = 4
+mclk_gpio = 93
+reset_gpio = 7
+phy = 5
+mount = 180
+supplies = { dovdd = "ldob4", dvdd = "ldob11", avdd = "ldob16" }
+phy_supplies = ["ldof1", "ldog3"]
 
 [gpu]
 # What the GPU may hold (sm8750-gpu-mem-cap-mib, sm8750-gpu-mem-ws-reserve-mib): 0 auto-scales the total cap

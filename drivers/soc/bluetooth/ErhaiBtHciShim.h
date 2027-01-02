@@ -9,7 +9,7 @@
 //     never reach WCN7860, full-MTU A2DP L2CAP/ACL frames stay intact, and unknown H4
 //     indicators or oversized frames are drained and dropped without losing frame sync.
 //   - Local Command Complete replies for Broadcom/Apple/SRS vendor commands (OGF 0x3f:
-//     0xfc79/0xfc5a identify BCM4388C2 0xb8, 0xfdd0 sub (0x01, 0x17) returns 0x79b8 (matching BCM4388C2 0xb8 / SRS_7932),
+//     0xfc79/0xfc5a identify BCM4377 0x92, 0xfdd0 sub (0x01, 0x17) returns 0x7992 (BCM4377 0x92 / SRS_7932),
 //     0xfc01/0xfc1a acknowledge BD_ADDR, 0xfc1c/0xfc1e/0xfc7e/0xfd02 acknowledge Broadcom SCO/PCM/WBS
 //     setup so HFP proceeds to standard HCI SCO, 0xfdd0 sub 0x04 and 0xfe29 become standard scan
 //     commands, remaining 0xfc00..0xffff return Unknown HCI Command 0x01 and the first two
@@ -38,8 +38,10 @@ struct ErhaiBtHciShim {
   // H4 wire frame bound: 1-byte H4 indicator + 4-byte ACL/ISO header + 2064-byte payload (1 + H4Decoder::kMax).
   static constexpr size_t kMaxRxFrameBytes = 5u + kTxBufBytes;
   static constexpr size_t kMaxLeHandles = 32;
-  // macOS 27.3 bluetoothd Broadcom/SRS vendor parser accepts 0xb8 (BCM_4388C2) in 0xfc79/0xfc5a/0xfdd0 replies.
-  static constexpr uint8_t kBcm4388C2ChipId = 0xb8;
+  // The chip bluetoothd takes this for, in the 0xfc79/0xfc5a/0xfdd0 replies. It picks AirPods' microphone link by the chip's
+  // generation: from 0x14 only stereo in 2-EV5 packets, which take three slots, and WCN7860 has no three-slot EDR eSCO (LMP
+  // feature 47 is 0). BCM4377, generation 0x13, gets mono in 2-EV3.
+  static constexpr uint8_t kBcm4377ChipId = 0x92;
 
   uint8_t txBuf[kTxBufBytes] = {};
   size_t txHave = 0;
@@ -64,7 +66,8 @@ struct ErhaiBtHciShim {
   } rxFramer;
 
   bool sawLeMaskThisFrame = false;
-  bool hasRandomAddress = false;
+  bool randomAddressSet = false;       // the controller accepted an LE Set Random Address
+  uint32_t randomAddressPending = 0;   // sent and not answered yet; the next command may already use the address
   bool hasLeFeatures = false;
   uint8_t leFeatures[8] = {};
   uint8_t scoMtu = 0;
@@ -140,11 +143,11 @@ struct ErhaiBtHciShim {
   void resetSession()
   {
     // Advance rxFramer across any controller bytes already pulled from gStream into hold/flush buffers
-    // so H4 packet boundaries stay aligned across the next client session. advRandFlush can already
-    // contain a complete Command Status rejecting a direct scan; closing the client must not lose it.
+    // so H4 packet boundaries stay aligned across the next client session. A flush buffer can already
+    // contain a complete Command Status; closing the client must not lose it.
     for (size_t i = advRandFlushPos; i < advRandFlushLen; ++i) (void)filterRxByte(rxFramer, advRandFlush[i], this);
     for (size_t i = 0; i < advRandHoldLen; ++i) (void)filterRxByte(rxFramer, advRandHold[i]);
-    for (size_t i = scanFlushPos; i < scanFlushLen; ++i) (void)filterRxByte(rxFramer, scanFlush[i]);
+    for (size_t i = scanFlushPos; i < scanFlushLen; ++i) (void)filterRxByte(rxFramer, scanFlush[i], this);
     for (size_t i = 0; i < scanHoldLen; ++i) (void)filterRxByte(rxFramer, scanHold[i]);
     txHave = 0;
     txNeed = 0;
@@ -170,7 +173,8 @@ struct ErhaiBtHciShim {
 
   void resetControllerState()
   {
-    hasRandomAddress = false;
+    randomAddressSet = false;
+    randomAddressPending = 0;
     hasLeFeatures = false;
     for (size_t i = 0; i < sizeof(leFeatures); ++i) leFeatures[i] = 0;
     scoMtu = 0;
@@ -345,8 +349,6 @@ struct ErhaiBtHciShim {
   {
     if (opcode == 0x0c03u) {
       resetControllerState();
-    } else if (opcode == 0x2005u && plen == 6u) {
-      hasRandomAddress = true;
     } else if (opcode == 0x2035u && plen == 7u) {
       // Every forwarded 0x2035 (already-created set or out-of-range handle >= kMaxAdvSets)
       // consumes one controller Command Complete / Command Status event; enqueue 1:1 into
@@ -398,19 +400,19 @@ struct ErhaiBtHciShim {
       lastLeMaskTo = to;
       sawLeMaskThisFrame = true;
     } else if (opcode == 0x2006u && plen == 15u) {
-      stripRandomOwnAddr(params[5], hasRandomAddress);
+      stripRandomOwnAddr(params[5], hasRandomAddress());
     } else if (opcode == 0x200bu && plen == 7u) {
-      stripRandomOwnAddr(params[5], hasRandomAddress);
+      stripRandomOwnAddr(params[5], hasRandomAddress());
     } else if (opcode == 0x200cu && plen == 2u) {
       if (params[0] > 1u) params[0] = 1u;
       if (params[1] > 1u) params[1] = 1u;
     } else if (opcode == 0x200du && plen == 25u) {
-      stripRandomOwnAddr(params[12], hasRandomAddress);
+      stripRandomOwnAddr(params[12], hasRandomAddress());
     } else if ((opcode == 0x2036u && plen == 25u) || (opcode == 0x207fu && plen == 27u)) {
       const bool setHasRand =
           (params[0] < 64u && ((advSetRandomMask & (uint64_t(1) << params[0])) != 0)) ||
           (params[0] < kMaxAdvSets && ((advSetRandCachedMask & uint16_t(1u << params[0])) != 0));
-      stripRandomOwnAddr(params[10], hasRandomAddress || setHasRand);
+      stripRandomOwnAddr(params[10], hasRandomAddress() || setHasRand);
       if (params[0] < kMaxAdvSets) {
         const uint8_t h = params[0];
         const bool wantRand = (params[10] == 0x01u || params[10] == 0x03u);
@@ -423,13 +425,22 @@ struct ErhaiBtHciShim {
         advRandTrans = AdvRandTrans::WaitParams;
       }
     } else if (opcode == 0x2041u && plen >= 3u) {
-      stripRandomOwnAddr(params[0], hasRandomAddress);
+      stripRandomOwnAddr(params[0], hasRandomAddress());
     } else if (opcode == 0x2042u && plen == 6u) {
       if (params[0] > 1u) params[0] = 1u;
       if (params[1] > 2u) params[1] = 1u;
     } else if (opcode == 0x2043u && plen >= 10u) {
-      stripRandomOwnAddr(params[1], hasRandomAddress);
+      stripRandomOwnAddr(params[1], hasRandomAddress());
     }
+  }
+
+  bool hasRandomAddress() const { return randomAddressSet || randomAddressPending != 0u; }
+
+  void onSetRandomAddressComplete(uint8_t status)
+  {
+    if (randomAddressPending == 0u) return;   // sent before a reset
+    --randomAddressPending;
+    if (status == 0x00u) randomAddressSet = true;
   }
 
   void onLeRemoteFeatures(const uint8_t *m)
@@ -524,6 +535,8 @@ struct ErhaiBtHciShim {
         if (self->pendingScanOpcode && ccOp == self->pendingScanOpcode) {
           if (b == 0x00u) self->leScanActive = self->pendingScanEnable;
           self->pendingScanOpcode = 0;
+        } else if (ccOp == 0x2005u) {
+          self->onSetRandomAddressComplete(b);
         } else if (ccOp == 0x2035u) {
           if (self->pendingSetRandCount > 0u) {
             const PendingSetRand slot = self->pendingSetRandQ[self->pendingSetRandHead];
@@ -561,6 +574,8 @@ struct ErhaiBtHciShim {
         const uint16_t csOp = uint16_t(f.hdr[5]) | (uint16_t(b) << 8);
         if (self->pendingScanOpcode && csOp == self->pendingScanOpcode && f.hdr[3] != 0u)
           self->pendingScanOpcode = 0;
+        else if (csOp == 0x2005u && f.hdr[3] != 0u)
+          self->onSetRandomAddressComplete(f.hdr[3]);
         else if (csOp == 0x2035u && self->pendingSetRandCount > 0u) {
           self->pendingSetRandHead = uint8_t((self->pendingSetRandHead + 1u) % kPendingAdvQueueCap);
           --self->pendingSetRandCount;
@@ -722,7 +737,7 @@ struct ErhaiBtHciShim {
     enable = enable ? 1u : 0u;
     filterDup = filterDup > 2u ? 1u : filterDup;
     scanType = scanType ? 1u : 0u;
-    stripRandomOwnAddr(oat, hasRandomAddress);
+    stripRandomOwnAddr(oat, hasRandomAddress());
     filterPolicy = uint8_t(filterPolicy & 0x03u);
     // BT Core Spec Vol 4 Part E 7.8.64: minimum LE Extended Scan interval/window is 0x0004 (2.5 ms);
     // fall back to 0x0010 (10 ms) when the SRS VSC leaves either field below spec minimum.
@@ -1106,7 +1121,7 @@ struct ErhaiBtHciShim {
       break;
     case 0xfc79u:
       ev[2] = 10u;
-      ev[7] = kBcm4388C2ChipId;
+      ev[7] = kBcm4377ChipId;
       ev[8] = 0x01u;
       ev[9] = 0x00u;
       ev[10] = 0x01u;
@@ -1116,7 +1131,7 @@ struct ErhaiBtHciShim {
       break;
     case 0xfc5au:
       ev[2] = 12u;
-      ev[7] = kBcm4388C2ChipId;
+      ev[7] = kBcm4377ChipId;
       ev[8] = 0x01u;
       evLen = 15u;
       break;
@@ -1131,13 +1146,12 @@ struct ErhaiBtHciShim {
       break;
     case 0xfdd0u:  // SRS multiplexed VSC: _SRS_SubOpcodeChecker requires echoing [sub1, sub2] after status.
       if (plen >= 2u && params[0] == 0x01u && params[1] == 0x17u) {
-        // _SRS_ReadVerboseConfigVersionInfo: ev[9] = kBcm4388C2ChipId (0xb8) satisfies the
-        // Broadcom callback (w1 -> chipset 0x18 BCM_4388C2 when customization falls back on UART)
-        // while w3 = 0x79b8 satisfies the SRS callback (keeps SRS_7932 0x1389).
+        // _SRS_ReadVerboseConfigVersionInfo: ev[9] is the chip for the Broadcom callback, when customization falls back
+        // on UART, and with ev[10] = 0x79 the SRS callback keeps SRS_7932 (0x1389).
         ev[2] = 9u;
         ev[7] = 0x01u;
         ev[8] = 0x17u;
-        ev[9] = kBcm4388C2ChipId;
+        ev[9] = kBcm4377ChipId;
         ev[10] = 0x79u;
         ev[11] = 0x01u;
         evLen = 12u;
@@ -1306,6 +1320,8 @@ struct ErhaiBtHciShim {
       if (directScan(opcode, txBuf[3])) {
         pendingScanOpcode = opcode;
         pendingScanEnable = txBuf[4] != 0u;
+      } else if (opcode == 0x2005u) {
+        ++randomAddressPending;
       }
     }
     txHave = 0;

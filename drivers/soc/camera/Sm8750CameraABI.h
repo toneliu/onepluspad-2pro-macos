@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb
-// Shared C ABI: the live stream, open to an administrator or a client with the org.erhai.camera.client entitlement.
+// Shared C ABI: the live stream, open to an administrator or platform code with the org.erhai.camera.client entitlement.
 #pragma once
 #include <stdint.h>
 
 enum { kSm8750CameraRear = 1, kSm8750CameraFront = 2 };
-// Bayer order of the first two rows (the kext reports the sensors' order in each frame description).
+// Bayer order of the first two rows of the raw frame.
 enum { kSm8750CameraRGGB = 0, kSm8750CameraGRBG = 1, kSm8750CameraGBRG = 2, kSm8750CameraBGGR = 3 };
 
-// ABI v2. Start owns one sensor and one ring until Stop/close. A connection
+// ABI v3. Start owns one sensor and one ring until Stop/close. A connection
 // starts at most once. Wait sleeps until it leases a ready slot or times out;
 // Release must return that slot's sequence. Memory 1 exposes only the payloads.
-#define kSm8750CameraLiveVersion 2u
+#define kSm8750CameraLiveVersion 3u
 #define kSm8750CameraSlotBytes (16u * 1024u * 1024u)
 enum { kSm8750CameraSlots = 3 };
 enum {
@@ -38,6 +38,8 @@ typedef struct {
   uint32_t version, sensor, slot, width, height, stride, bayer, black;
   uint32_t exposure, gain, gainUnit, bytes;
   uint64_t sequence, sofTicks, drops;
+  uint32_t turn;     // the raw frame turned clockwise by turn x 90 degrees is upright as the device is held
+  uint32_t lineNs;   // from one row's exposure to the next
 } Sm8750CameraLiveFrame;
 
 // The rear lens: 0 at rest, 1023 the highest current. LiveLens asks for a position and returns at once with the last move made;

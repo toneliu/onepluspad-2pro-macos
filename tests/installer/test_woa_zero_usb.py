@@ -173,6 +173,8 @@ class TestWoaZeroUsb(unittest.TestCase):
                 infos[p.number] = (
                     f'Partition GUID code: {p.kind} (Test)\n'
                     f'Partition unique GUID: {p.guid}\n'
+                    f'First sector: {p.first} (at 0.0 MiB)\n'
+                    f'Last sector: {p.last} (at 0.0 MiB)\n'
                     f'Attribute flags: {p.flags}\n'
                     f"Partition name: '{p.name}'\n"
                 )
@@ -301,6 +303,7 @@ class TestWoaZeroUsb(unittest.TestCase):
         fake_inst = object.__new__(tablet.TabletInstaller)
         fake_inst.existing = ('macos', 'windows')
         fake_inst.installed_layout = lambda: 'android-macos-windows'
+        fake_inst.can_give = lambda _l: None
         modes = fake_inst.modes({'version': {'version': '1.0'}, 'identity': {'x': 1}, 'android': True})
         self.assertIn('deploy-windows', modes)
         self.assertEqual(modes[1], 'deploy-windows')

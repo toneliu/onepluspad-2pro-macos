@@ -3,6 +3,7 @@
 // rig of them (dpu_flip_host.cpp describes the models).
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <functional>
@@ -70,7 +71,7 @@ struct DpuModel {
     const uint32_t pipeAct = rd(kMdp + kCtlBase + kCtlPipeActive);
     for (unsigned i = 0; i < kPipeCount; ++i) {
       if (!((pipeAct >> kPipes[i].activeBit) & 1u)) continue;
-      if (!act(i, kSrcSize) || !act(i, kSrc0Addr)) continue;
+      if (!act(i, kSrcSize) || !act(i, kSrc0Addr) || (act(i, kSrcFormat) & output::kSolidFill)) continue;
       const bool two = act(i, kMultirect) & 1u;
       for (unsigned r = 0; r < (two ? 2u : 1u); ++r) {
         const uint32_t addr = act(i, r ? kSrc1Addr : kSrc0Addr), xy = act(i, r ? kSrcXyRec1 : kSrcXy),
@@ -204,6 +205,41 @@ static void bootState(DpuModel &d, int variant = 0)
   for (unsigned i = 0; i < kPipeCount; ++i) d.latchPipe(i);
 }
 
+// An IOSurface pixel format.
+constexpr uint32_t code(const char (&name)[5])
+{
+  return uint32_t(name[0]) << 24 | uint32_t(name[1]) << 16 | uint32_t(name[2]) << 8 | uint32_t(name[3]);
+}
+// What a pipe makes of a ten-bit code of channel c by the words in its registers, 1 the brightest: a VIG pipe's CSC, a DMA pipe's UCSC.
+inline double shade(DpuModel &d, unsigned pipe, unsigned c, uint32_t code)
+{
+  if (kPipes[pipe].vig) {
+    const auto word = [&](unsigned i) { return d.rd(kMdp + kPipes[pipe].base + 0x1a00 + 4 * i); };
+    const auto clamp = [](int v, uint32_t limits) { return std::clamp(v, int(limits >> 16), int(limits & 0xffffu)); };
+    if (!(word(0) & 1u)) return code / 1023.0;
+    const int gain = int(word(1 + 2 * c) & 0x1fffu), in = clamp(int(code), word(6 + c)) + int16_t(word(12 + c));
+    return clamp((in * gain >> 9) + int16_t(word(15 + c)), word(9 + c)) / 1023.0;
+  }
+  const auto half = [&](unsigned i) {
+    const uint32_t v = d.rd(slices::ucscReg(pipe, 0, 1 + i / 2)) >> (i & 1u ? 16 : 0) & 0xffffu;
+    const double value = std::ldexp(v >> 10 & 31u ? 1024.0 + (v & 1023u) : 2.0 * (v & 1023u), int(v >> 10 & 31u) - 25);
+    return v & 0x8000u ? -value : value;
+  };
+  if ((d.rd(slices::ucscReg(pipe, 0, 0)) & 0x300004u) != 0x300004u) return code / 1023.0;
+  return std::clamp(code / 1023.0 * half(5 * c) + half(4 * c + 3), half(12 + 2 * c), half(13 + 2 * c));
+}
+// Whether every pipe shows the codes of 'w30r' as they are meant, or every code as it is.
+inline bool shades(DpuModel &d, std::initializer_list<unsigned> pipes, bool extended)
+{
+  for (const unsigned pipe : pipes)
+    for (unsigned c = 0; c < 3; ++c)
+      for (uint32_t code = 0; code < 1024; ++code) {
+        const double want = extended ? std::clamp((int(code) - 384) / 510.0, 0.0, 1.0) : code / 1023.0, got = shade(d, pipe, c, code);
+        if (std::fabs(got - want) > (want == 0 || want == 1 ? 0.1 : 1.1) / 1023) return false;
+      }
+  return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------- the Hw model
 struct Store {
   uint64_t us, pa;   // pa 0: a barrier
@@ -219,6 +255,8 @@ struct HostHw {
   unsigned misses = 0, handled = 0, strays = 0;
   uint32_t gen = 0, armed = 0, sticky = 0;
   uint64_t vsyncAbs = 0, vsyncSeq = 0;
+  unsigned intrLockDepth = 0;
+  bool injectVsyncRace = false, deferredVsyncRace = false;
   std::function<bool()> onVsyncIrq;
   std::vector<std::string> notes;
   bool verbose = false, allocFails = false;
@@ -249,10 +287,44 @@ struct HostHw {
     if (stores) stores->push_back({now, kSmmu + off, v});
     smmu.wr(off, v);
   }
-  uint64_t lastVsyncAbs() const { return vsyncAbs; }
-  uint64_t lastVsyncSeq() const { return vsyncSeq; }
+  void afterVsyncFieldRead()
+  {
+    if (!injectVsyncRace) return;
+    if (intrLockDepth == 0) {
+      injectVsyncRace = false;
+      ++vsyncSeq;
+      vsyncAbs += frameUs * 24;
+    } else {
+      deferredVsyncRace = true;
+    }
+  }
+  uint64_t lastVsyncAbs()
+  {
+    const uint64_t ts = vsyncAbs;
+    afterVsyncFieldRead();
+    return ts;
+  }
+  uint64_t lastVsyncSeq()
+  {
+    const uint64_t seq = vsyncSeq;
+    afterVsyncFieldRead();
+    return seq;
+  }
   template <class Fn>
-  void withIntrLock(Fn &&fn) { fn(); }
+  void withIntrLock(Fn &&fn)
+  {
+    ++intrLockDepth;
+    fn();
+    --intrLockDepth;
+    if (intrLockDepth == 0 && deferredVsyncRace) {
+      deferredVsyncRace = false;
+      injectVsyncRace = false;
+      ++vsyncSeq;
+      vsyncAbs += frameUs * 24;
+    }
+  }
+  bool vsyncExpected = false;
+  void vsyncDue(bool on) { vsyncExpected = on; }
   template <class Fn>
   void withTlbLock(Fn &&fn) { fn(); }
   uint64_t nowUs() { return now; }
@@ -313,7 +385,6 @@ struct HostHw {
     if (++misses >= 3) irqDead = true;
   }
   void irqDelivered() { misses = 0; }
-  uint64_t irqCount() const { return handled + strays; }
   uint32_t takeIrqBits()
   {
     const uint32_t b = sticky;
@@ -423,16 +494,16 @@ struct Rig {
     dpu.smmu = &smmu;
     bootState(dpu, variant);
     survey(s, [&](uint64_t pa) { return dpu.rd(pa); });
-    m = surveySmmu(2, [&](uint32_t off) { return smmu.rd(off); });
+    m = surveySmmu([&](uint32_t off) { return smmu.rd(off); });
     smmu.writes.clear();
     dpu.writes.clear();
     f.cfg.holdMs = 100;
     f.cfg.minuteMs = 1000;
   }
-  bool ready(bool identity = false)
+  bool ready()
   {
     f.cfg.level = 4;
-    return f.ladder(s, m, identity) && f.state == State::ready;
+    return f.ladder(s, m) && f.state == State::ready;
   }
   void letGo()
   {
@@ -454,7 +525,6 @@ static Sm8750DpuFlipRequest req(FakeSurface *surface, uint64_t row = 13568, uint
   r.width = 3392;
   r.height = 2400;
   r.format = format;
-  r.copyUs = 39000;
   return r;
 }
 

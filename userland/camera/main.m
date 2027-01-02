@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "CameraClient.h"
+#include "ErhaiCameraIsp.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,14 +21,15 @@ int main(int argc, const char **argv) { @autoreleasepool {
             char *end = NULL; errno = 0; unsigned long n = strtoul(argv[++i], &end, 10);
             if (errno || !end || *end || n>1023) return 2;
             lens = (unsigned)n;
-        } else { fprintf(stderr, "Usage: erhai-camera --probe | --rear PNG | --front PNG [--frames N] [--lens 0-1023]\n"); return 2; }
+        } else { fprintf(stderr, "Usage: sudo erhai-camera --probe | --rear PNG | --front PNG [--frames N] [--lens 0-1023]\n"); return 2; }
     }
     if (!probe && !sensor) return 2;
     CameraClient *client = [CameraClient new];
     if (![client open]) { fprintf(stderr,"Camera open: 0x%x\n",client.lastError); return 1; }
-    // ABI 2 probe takes a real frame on each sensor and reports failure. It does
+    // The probe takes a real frame on each of the board's sensors and reports failure. It does
     // not claim to be a read-only survey or a chip-ID-only diagnostic.
-    for (unsigned s = probe ? 1 : sensor; s <= (probe ? 2 : sensor); ++s) {
+    for (unsigned s = probe ? kSm8750CameraRear : sensor; s <= (probe ? kSm8750CameraFront : sensor); ++s) {
+        if (probe && !erhaiIspOptics(s)) continue;
         [client close];
         const uint64_t opened = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (![client open] || ![client start:s]) { fprintf(stderr,"Camera start: 0x%x\n",client.lastError); return 1; }

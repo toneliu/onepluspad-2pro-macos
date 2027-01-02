@@ -6,11 +6,11 @@ import hashlib
 import json
 import re
 import runpy
-import sys
 import tomllib
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
+pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
 AUDIO = PROJECT / 'drivers/soc/audio'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
 KERNEL_BUILD_KEYS = ('builder', 'container', 'kdk', 'sdk', 'mac_sdk',
@@ -28,6 +28,7 @@ DRIVER_GROUP_FUNCTIONS = {
     'sensors': ('sensors_driver',),
     'thermal': ('thermal_driver',),
     'torch': ('extra_driver',),
+    'virt': ('extra_driver',),
     'dp': ('extra_driver',),
     'camera': ('extra_driver',),
     'wifi': (),
@@ -70,7 +71,7 @@ def is_kernel_abi_patch(patch_path):
             tok = line[4:].split('\t')[0].strip()
             if tok != '/dev/null':
                 targets.append(re.sub(r'^[ab]/', '', tok))
-        elif (m := re.match(r'diff --git a/(\S+) b/(\S+)', line)):
+        elif line.startswith('diff ') and (m := re.match(r'diff --git a/(\S+) b/(\S+)', line)):
             for side in (m[1], m[2]):
                 if side != '/dev/null':
                     targets.append(side)
@@ -90,7 +91,6 @@ def is_kernel_abi_patch(patch_path):
 def hash_kernel_abi_patches(digest, project=None):
     """Hash XNU patches that can affect exported headers or kext ABI, skipping .c-only bsd/ patches."""
     project = project or PROJECT
-    pc = runpy.run_path(str(project / 'tools/build-support/product_cache.py'))
     root = project / 'kernel/patches/xnu-12377.121.6'
     abi_patches = {p.relative_to(root).as_posix(): p
                    for p in pc['sources'](root, '*.patch') if is_kernel_abi_patch(p)}
@@ -106,7 +106,6 @@ def compiler_inputs(group=None):
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
     meta = {k: pin[k] for k in KERNEL_BUILD_KEYS}
     digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     paths = [
         PROJECT / 'pins/kernel.lock.toml',
         PROJECT / 'tools/build-support/kernel.py',
@@ -137,8 +136,7 @@ def version():
     board = runpy.run_path(str(PROJECT / 'tools/board.py'))
     digest = hashlib.sha256(json.dumps(board['CONFIG']['audio'], sort_keys=True).encode())
     digest.update(compiler_inputs('audio'))
-    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
     return pc['hash_paths'](digest, PROJECT, [
-        board['PINS']/'audio.lock.toml', Path(__file__), board['FIRMWARE']/'audio/aw88261_acf.bin',
+        board['PINS']/'vendor-firmware.lock.toml', Path(__file__), board['FIRMWARE']/board['CONFIG']['audio']['amp_profile'],
         PROJECT/'drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h', AUDIO, CAPTURE, PROJECT/'drivers/soc/audio-output',
         PROJECT/'drivers/soc/power/Sm8750Power']).hexdigest()

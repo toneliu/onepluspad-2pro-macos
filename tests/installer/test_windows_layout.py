@@ -70,7 +70,7 @@ class TestWindowsMultiBoot(unittest.TestCase):
     def test_menu_config_windows_efi_entry(self):
         for lid in ('macos-windows', 'android-macos-windows', 'android-linux-macos-windows'):
             systems = menu_config.LAYOUTS[lid]
-            text = menu_config.generate_unixnu_toml(systems)
+            text = menu_config.generate_unixnu_toml(systems, title='OPPO Pad 4 Pro')
             doc = tomllib.loads(text)
             entries = {e['id']: e for e in doc['entry']}
             self.assertIn('windows', entries)
@@ -84,7 +84,8 @@ class TestWindowsMultiBoot(unittest.TestCase):
 
     def test_stage0_and_boot_switch_windows_target(self):
         handoff = (REPO / 'boot/stage0/handoff.h').read_text(encoding='utf-8')
-        self.assertIn('STAGE0_ID_WINDOWS  = 6u', handoff)
+        self.assertIn('STAGE0_ID_WINDOWS  = 7u', handoff)
+        self.assertIn('STAGE0_ID_UPDATE   = 6u', handoff)
         self.assertIn('STAGE0_OS_WINDOWS', handoff)
         bs = (REPO / 'tools/boot-switch/boot-switch.c').read_text(encoding='utf-8')
         self.assertIn('STAGE0_ID_WINDOWS', bs)

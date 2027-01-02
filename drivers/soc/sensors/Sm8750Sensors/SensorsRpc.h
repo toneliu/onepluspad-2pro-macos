@@ -13,15 +13,14 @@
  * answered by { u64 ctx, s32 retval } (longer forms exist; the first twelve bytes are the same). ctx: our number << 8 | the PD (2: the
  * sensors PD). sc: attr << 29 | method << 24 | in buffers << 16 | out buffers << 8 | in handles << 4 | out handles. addr: the buffer of the
  * invoke's metadata: the context bank in bits 39:32 (compute-cb@2 of the 13T's devicetree: reg 4, pd-type 3 for the sensors PD, stream
- * ids 0x1004/0x1044 in the apps SMMU) over the DMA address, which is the physical address here: those streams are in pass-through
- * (the same planner as UFS, touch and speaker) and the DSP takes 32-bit addresses, so the arena lies below 4 GiB, outside XNU's memory.
+ * ids 0x1004/0x1044 in the apps SMMU) over the DMA address, 32 bits: the arena's address behind the apps SMMU, not a physical one.
  * The metadata, for n = in + out buffers (each array packed):
  *   n { u64 pv, u64 len }, n { u32 num, u32 pgidx }, n { u64 addr, u64 size }, 16 u64 fds, 64 u32 crcs
  * a buffer's pages are { addr & ~0xfff, whole 4 KiB pages }, the low twelve bits of pv its offset in the first one.
  * Sm8750Sensors (UPSTREAM): Linux sends that metadata with every invoke, also with no buffers at all (16 zero fds and 64 zero crcs, the
  * message's addr/size its page with the bank above bit 32, size 4096: fastrpc_get_args runs for every invoke); PAG sent addr 0 size 0
  * then, and the tablet's adsp_listener answered such an init2 with AEE EBADPARM (0x8000040e, 2026-11-14; register took it). The framing
- * is a session property (SSR_FRAME_*): META (the default) is Linux's metadata page for every invoke; CTX4 numbers the ctx as Linux's
+ * is a session property (SSR_FRAME_*): META (always) is Linux's metadata page for every invoke; CTX4 numbers the ctx as Linux's
  * tree does (id << 4 | PD, PAG: id << 8 | PD); TID gives the messages a thread id of their own (Linux: the calling task's, never the
  * client id). An init2 the DSP answers with an error is tried again with the next framing (META, then + CTX4, then + TID); the one
  * that is answered 0 serves the rest of the session.
@@ -83,12 +82,10 @@ extern "C" {
 #define SSR_LIBRARY_PATH "/vendor/dsp/adsp;/vendor/dsp;/vendor/lib/rfsa/adsp;/odm/lib/rfsa/adsp;/vendor/dsp/sensors"
 #define SSR_LIBRARY_PATH_FILE "/.pagani/library_path"   /* in the pack: overrides it (Android's own ADSP_LIBRARY_PATH) */
 #define SSR_PACK_WAIT_MS 240000u        /* longest wait for the Data volume before going on with an empty pack */
-/* The framing of a session's messages (Sm8750Sensors, UPSTREAM; see above). SsrConfig.frame 0 is SSR_FRAME_DEFAULT, SSR_FRAME_PAG none. */
+/* The framing of a session's messages (Sm8750Sensors, UPSTREAM; see above): META first, the others after an init2 answered with an error. */
 #define SSR_FRAME_META 1u               /* a metadata page with every invoke, also with no buffers (Linux) */
 #define SSR_FRAME_CTX4 2u               /* ctx = id << 4 | PD (Linux's tree; else id << 8 | PD) */
 #define SSR_FRAME_TID 4u                /* the messages' tid = our process id + SSR_TID_OFFSET (else the process id) */
-#define SSR_FRAME_PAG 0x80u             /* PaganiSensors' framing: none of the above */
-#define SSR_FRAME_DEFAULT SSR_FRAME_META
 #define SSR_TID_OFFSET 1000u
 #define SSR_DEADLINE_MS 15000u          /* the attach answered -> the first next2 sent, at most (the PD's watchdog: about a minute) */
 
@@ -131,16 +128,14 @@ typedef struct {
 } SsrOps;
 
 typedef struct {
-    uint8_t *arena;                    /* mapped uncached: everything the DSP sees */
-    uint64_t arena_pa;                 /* physical, below 4 GiB */
+    uint8_t *arena;                    /* everything the DSP sees */
+    uint64_t arena_pa;                 /* the DSP's address of it, below 4 GiB */
     uint32_t arena_size;
     uint8_t *bounce;                   /* SSR_BOUNCE bytes of normal memory */
     uint32_t process;                  /* our process id on the DSP */
     uint32_t bank;                     /* the context bank (SSR_CONTEXT_BANK; Linux takes the first free one, so 3 is worth a try too) */
     uint32_t log;                      /* 0 failures, 1 rationed, 2 more */
     /* Sm8750Sensors (UPSTREAM), 0 the defaults: */
-    uint32_t frame;                    /* the first framing: SSR_FRAME_* bits, SSR_FRAME_PAG for none; 0 SSR_FRAME_DEFAULT */
-    uint32_t no_ladder;                /* 1: an init2 answered with an error is not tried again with the next framing */
     uint32_t deadline_ms;              /* 0: SSR_DEADLINE_MS */
     uint8_t *shadow;                   /* SSR_SHADOW_BYTES of normal memory (required: without it the service stops before the attach) */
 } SsrConfig;

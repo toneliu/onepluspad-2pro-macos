@@ -480,9 +480,13 @@ static void testTiming()
   CHECK(dt.enabled && dt.video && !dt.command && dt.lanes == 4 && dt.clockLane && dt.compression);
   CHECK(dt.hfp == 50 && dt.hsync == 32 && dt.hbp == 64 && dt.hactive == 566 && dt.htotal == 712);
   CHECK(dt.vfp == 26 && dt.vsync == 2 && dt.vbp == 230 && dt.vactive == 2400 && dt.vtotal == 2658);
-  CHECK(sizeof kModes / sizeof kModes[0] == 3);
+  CHECK(sizeof kModes / sizeof kModes[0] == 4);
   CHECK(matchMode(dt, true) == 0 && kModes[0].hz == 120);
   CHECK(matchMode(dt, false) == -1);   // a single link would be HFP 50, not the pair's 100
+  dt.vfp = 2684;
+  dt.vtotal = 5316;
+  CHECK(matchMode(dt, true) == 3 && kModes[3].hz == 60);
+  dt.vfp = 26;
   dt.hfp = 34;
   dt.hsync = 16;
   dt.hbp = 20;
@@ -502,6 +506,8 @@ static void testTiming()
   CHECK(modeHtotal(kModes[2]) == 4292 && modeVtotal(kModes[2]) == 2480);
   CHECK(uint64_t(modeHtotal(kModes[2])) * modeVtotal(kModes[2]) * 90 / 1000 == 957974);
   CHECK(scanoutKbps(kModes[1]) == 5814484 && scanoutKbps(kModes[2]) == 3634053);
+  // 60 Hz runs on the pixel clock of 120.
+  CHECK(modeHtotal(kModes[3]) == 3684 && modeVtotal(kModes[3]) == 5316 && scanoutKbps(kModes[3]) == scanoutKbps(kModes[0]));
 }
 
 static void testRefresh()
@@ -582,7 +588,7 @@ static void testSmmu()
 {
   {
     Smmu m(0xe0);   // translation off (sheng's display bank)
-    const SmmuSurvey s = surveySmmu(2, [&](uint32_t off) { return m.rd(off); });
+    const SmmuSurvey s = surveySmmu([&](uint32_t off) { return m.rd(off); });
     CHECK(!s.error && s.groups == 127 && s.banks == 83 && s.pages == 128);
     CHECK(s.count == 1 && s.found[0].group == 5 && s.found[0].bank.read);
     CHECK(route(s) == Route::bankOff);
@@ -591,30 +597,25 @@ static void testSmmu()
   }
   {
     Smmu m(0x1e5);   // translation on
-    CHECK(route(surveySmmu(2, [&](uint32_t off) { return m.rd(off); })) == Route::bankOn);
-  }
-  {
-    Smmu m(0x1e5);   // level 1: no bank page
-    const SmmuSurvey s = surveySmmu(1, [&](uint32_t off) { return m.rd(off); });
-    CHECK(m.bankLoads() == 0 && route(s) == Route::bankUnread);
+    CHECK(route(surveySmmu([&](uint32_t off) { return m.rd(off); })) == Route::bankOn);
   }
   {
     Smmu m(0);
     m.regs[0xc00 + 4 * 5] = 0x00010000;   // bypass
-    CHECK(route(surveySmmu(2, [&](uint32_t off) { return m.rd(off); })) == Route::bypass);
+    CHECK(route(surveySmmu([&](uint32_t off) { return m.rd(off); })) == Route::bypass);
     m.regs[0x800 + 4 * 5] = 0;            // no entry
-    CHECK(route(surveySmmu(2, [&](uint32_t off) { return m.rd(off); })) == Route::none);
+    CHECK(route(surveySmmu([&](uint32_t off) { return m.rd(off); })) == Route::none);
   }
   {
     Smmu m(0);
     m.regs[0x800 + 4 * 5] = 0x80000802;   // exactly 0x802 (no mask): covers the DPU's second stream, not 0x800
-    const SmmuSurvey s = surveySmmu(2, [&](uint32_t off) { return m.rd(off); });
+    const SmmuSurvey s = surveySmmu([&](uint32_t off) { return m.rd(off); });
     CHECK(s.count == 1 && route(s) == Route::none);
   }
   {
     Smmu m(0);
     m.regs[0x24] = 0xe0000053;            // 64 KiB pages: refused
-    const SmmuSurvey s = surveySmmu(2, [&](uint32_t off) { return m.rd(off); });
+    const SmmuSurvey s = surveySmmu([&](uint32_t off) { return m.rd(off); });
     CHECK(s.error != nullptr && route(s) == Route::unread && s.loads == 3);
   }
   CHECK(smrCovers(0x80020800, 0x802) && smrCovers(0x80020800, 0x800) && !smrCovers(0x80020800, 0x801));

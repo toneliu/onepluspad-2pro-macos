@@ -389,6 +389,53 @@ void slowAdapter() {
     assert(sim.out.status.responded);
 }
 
+// 4b. Confirmed SUPERVOOC source after detached() (VBUS reset): retries up to kIdentifyRetries without
+// fabricating responded, and stays single-window when want.confirmed is cleared (even without !online).
+void confirmedIdentify() {
+    Sim sim;
+    sim.deliver();
+    sim.in.want.session = false;
+    sim.in.want.attachment++;
+    sim.stepNow();
+    assert(!sim.out.status.responded);
+
+    // Silent across the first two 4 s windows, then answers during the third.
+    const unsigned beforeDeliver = sim.routes(true);
+    sim.in.want.confirmed = true;
+    sim.open();
+    sim.run(10000);
+    assert(sim.out.status.end == PumpStatus::Running && sim.routed && sim.routes(true) == beforeDeliver + 3);
+    sim.handshake();
+    sim.flow(250);
+    assert(sim.out.status.responded && sim.out.status.delivering);
+
+    // Completely silent confirmed reopen declines after 4 windows with responded still false.
+    sim.in.want.session = false;
+    sim.in.want.attachment++;
+    sim.stepNow();
+    const unsigned beforeSilent = sim.routes(true);
+    const uint64_t tSilent = sim.now;
+    sim.in.want.confirmed = true;
+    sim.open();
+    while (sim.out.status.end == PumpStatus::Running) sim.run(10);
+    assert(sim.out.status.end == PumpStatus::Declined && !strcmp(sim.s.lastExit, "no-vooc-response"));
+    assert(!sim.out.status.responded && sim.routes(true) == beforeSilent + 4);
+    assert(sim.now - tSilent >= 300 + 4 * 4000 && sim.now - tSilent <= 300 + 4 * 4000 + 260);
+
+    // Without want.confirmed (new source after sleep/replug without an offline step), strictly one 4 s window.
+    sim.in.want.session = false;
+    sim.in.want.attachment++;
+    sim.stepNow();
+    const unsigned beforeUnconfirmed = sim.routes(true);
+    const uint64_t tUnconfirmed = sim.now;
+    sim.in.want.confirmed = false;
+    sim.open();
+    while (sim.out.status.end == PumpStatus::Running) sim.run(10);
+    assert(sim.out.status.end == PumpStatus::Declined && !strcmp(sim.s.lastExit, "no-vooc-response"));
+    assert(!sim.out.status.responded && sim.routes(true) == beforeUnconfirmed + 1);
+    assert(sim.now - tUnconfirmed >= 4300 && sim.now - tUnconfirmed <= 4310 + 250);
+}
+
 // 5. In delivery: frame gap, quick failures, leg current, the secondary.
 void delivering() {
     {   // L374, L2812-2816, L2990-2994: a gap over 200 ms re-handshakes; L372, L2605-2606: the fifth gives up.
@@ -1232,7 +1279,8 @@ void suspendStatus() {
     assert(b.runSuspended(20000));
     assert(b.sim.out.status.end == PumpStatus::Running && b.sim.out.status.delivering && b.sim.out.status.needsBuckOff);
     const uint32_t seq = b.sim.out.status.seen;
-    assert(b.sim.s.suspend() == 0);
+    uint64_t again;
+    assert(b.sim.s.suspend(&again) == 0);
     const PumpStatus after = b.sim.s.currentStatus();
     assert(after.end != PumpStatus::Running && !after.delivering && !after.needsBuckOff && !after.buckReady);
     assert(after.seen == seq && !b.sim.pump[0].on() && !b.sim.pump[1].on());
@@ -1247,6 +1295,27 @@ void suspendStatus() {
     assert(b.sim.out.status.end == PumpStatus::Running && b.sim.out.status.needsBuckOff);
     printf("  suspend status: PPS stopped cleanly (end=%u, needsBuckOff=%u, seen=%u) and reopens on wake\n",
            unsigned(after.end), unsigned(after.needsBuckOff), after.seen);
+}
+
+// A suspend whose pump-off write fails: the primary runs on until its 5 s watchdog, and the buck gets its input back only then.
+void suspendFailedStop() {
+    Bench b;
+    b.open(5000);
+    assert(b.runSuspended(20000));
+    b.sim.failChip = 0;
+    b.sim.failReg = 0x07;
+    uint64_t again;
+    assert(b.sim.s.suspend(&again) != 0);
+    const uint64_t failed = b.sim.now;
+    b.sim.failChip = -2;
+    assert(b.sim.s.currentStatus().needsBuckOff);
+    b.sim.log.clear();
+    b.sim.now = again;
+    assert(b.sim.s.suspend(&again) == 0);
+    for (const Access &a : b.sim.log) assert(a.t >= failed + 5001);
+    const PumpStatus after = b.sim.s.currentStatus();
+    assert(after.end != PumpStatus::Running && !after.needsBuckOff);
+    printf("  suspend with a failed stop: tried again %llu ms later\n", (unsigned long long)(b.sim.now - failed));
 }
 
 // 31. The 80 W limits. The request a model gets on a cell at 3.9 V, 50 %, 25 C: 80 W and faster models the 4050/73
@@ -1707,6 +1776,7 @@ int main() {
     notSvooc();
     armFailure();
     slowAdapter();
+    confirmedIdentify();
     delivering();
     full();
     protections();
@@ -1733,6 +1803,7 @@ int main() {
     irqDefers();
     declinedAsk();
     suspendStatus();
+    suspendFailedStop();
     eightyWatts();
     temperature();
     plcBypass();

@@ -379,6 +379,21 @@ STATIC VOID FilterUninstalledEntries(UNIXNU_CONFIG *Config, stage0_u32 Installed
     FreePool(Ids);
 }
 
+STATIC VOID AppendArg(UNIXNU_ENTRY *Entry, CONST CHAR8 *Arg)
+{
+    UINTN   Length = (Entry->Args != NULL ? StrLen(Entry->Args) : 0) + AsciiStrLen(Arg) + 2;
+    CHAR16 *Args   = AllocatePool(Length * sizeof(CHAR16));
+    if (Args == NULL) {
+        return;
+    }
+    UnicodeSPrint(Args, Length * sizeof(CHAR16), L"%s%s%a", Entry->Args != NULL ? Entry->Args : L"",
+                  Entry->Args != NULL ? L" " : L"", Arg);
+    if (Entry->Args != NULL) {
+        FreePool(Entry->Args);
+    }
+    Entry->Args = Args;
+}
+
 VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
 {
     mConfiguredTimeout   = (Config != NULL) ? Config->Timeout : 0;
@@ -459,6 +474,12 @@ VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
 
     Config->DefaultIndex = Decision.default_index;
     Config->Timeout      = (INTN)Decision.menu_countdown_sec;
+    if (Decision.arg != NULL) {
+        CHAR8 Line[64];
+        AsciiSPrint(Line, sizeof(Line), "Menu starts the installer with %a\n", Decision.arg);
+        MenuCheckpoint(Line);
+        AppendArg(&Config->Entries[Decision.default_index], Decision.arg);
+    }
     if (Decision.notice != NULL) {
         AsciiStrCpyS(Config->Notice, sizeof(Config->Notice), Decision.notice);
     }

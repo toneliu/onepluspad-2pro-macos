@@ -1,11 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Copyright (c) 2026, UniXNU contributors. All rights reserved. */
 /* The FastRPC reverse file service of the sensor PD: see SensorsRpc.h. Single threaded (the service's own thread), except the two
- * entry points the DSP thread calls, which only record. The arena is uncached memory the DSP reads and writes: every access goes through
- * the byte helpers below, nothing assumes alignment. Sm8750Sensors (UPSTREAM): on the tablet an unaligned access to the arena faults
- * (s1b, 2026-11-14), and the compiler merges byte helpers into wide loads; so the arena is touched only through SensorsArena.h, and a
- * DSP call is copied into normal memory (SsrConfig.shadow), served there and its answer copied back before the next next2. The byte
- * helpers below are for normal memory only (the messages, the shadow, the bounce buffer). */
+ * entry points the DSP thread calls, which only record. The DSP reads and writes the arena at the same time, so it is touched only
+ * through SensorsArena.h, and a DSP call is copied into normal memory (SsrConfig.shadow), served there and its answer copied back
+ * before the next next2. The byte helpers below are for normal memory only (the messages, the shadow, the bounce buffer). */
 #include "SensorsRpc.h"
 #include "SensorsArena.h"
 #include "SensorsText.h"
@@ -142,7 +140,7 @@ static int stop(SsrCore *c, int32_t stage, int32_t error, const char *why)
 
 const char *ssr_frame_name(uint32_t frame)
 {
-    static const char *const names[8] = {"pag", "meta", "ctx4", "meta+ctx4", "tid", "meta+tid", "ctx4+tid", "meta+ctx4+tid"};
+    static const char *const names[8] = {"?", "meta", "?", "meta+ctx4", "?", "?", "?", "meta+ctx4+tid"};
     return names[frame & 7];
 }
 
@@ -193,18 +191,17 @@ static void metadata(SsrCore *c, const Arg *args, uint32_t n)
 static int invoke(SsrCore *c, int kernel, uint32_t handle, uint32_t sc, const Arg *args, uint32_t timeout_ms, int32_t *value)
 {
     const uint32_t n = ((sc >> 16) & 0xff) + ((sc >> 8) & 0xff);
-    const int page = n || (c->frame & SSR_FRAME_META);
     uint8_t message[SSR_MESSAGE];
     c->next_id = c->next_id >= 255 ? 1 : c->next_id + 1;
     const uint64_t ctx = (uint64_t)c->next_id << (c->frame & SSR_FRAME_CTX4 ? 4 : 8) | SSR_PD_SENSORS;
-    if (page) metadata(c, args, n);
+    metadata(c, args, n);
     put32(message, kernel ? 0 : c->cfg.process);
     put32(message + 4, c->frame & SSR_FRAME_TID ? c->cfg.process + SSR_TID_OFFSET : c->cfg.process);
     put64(message + 8, ctx);
     put32(message + 16, handle);
     put32(message + 20, sc);
-    put64(message + 24, page ? bus(c, c->cfg.arena_pa + kMeta) : 0);
-    put64(message + 32, page ? kPage : 0);
+    put64(message + 24, bus(c, c->cfg.arena_pa + kMeta));
+    put64(message + 32, kPage);
     uint32_t seen = __atomic_load_n(&c->responses, __ATOMIC_ACQUIRE);
     if (c->ops->publish) c->ops->publish(CTX);
     if (c->ops->send(CTX, message, sizeof message)) return InvokeRefused;
@@ -937,10 +934,9 @@ void ssr_core_abort(SsrCore *c, const char *why)
     stop(c, bring_up_stage(c->phase), InvokeTimeout, why);
 }
 
-/* The next framing to try after an init2 the DSP answered with an error: + META, then + CTX4, then + TID; 0 when none is left. */
+/* The next framing to try after an init2 the DSP answered with an error: + CTX4, then + TID; 0 when none is left. */
 static uint32_t next_frame(uint32_t frame)
 {
-    if (!(frame & SSR_FRAME_META)) return frame | SSR_FRAME_META;
     if (!(frame & SSR_FRAME_CTX4)) return frame | SSR_FRAME_CTX4;
     if (!(frame & SSR_FRAME_TID)) return frame | SSR_FRAME_TID;
     return 0;
@@ -1079,7 +1075,7 @@ static int listener_init(SsrCore *c)
     const int rc = invoke(c, 0, kHandleListener, SC(kMethodInit2, 0, 0), 0, kInvokeMs, &value);
     if (rc == InvokeLink) return 1;
     if (!rc) c->status.inits++;
-    const uint32_t next = !rc && value && !c->cfg.no_ladder ? next_frame(c->frame) : 0;
+    const uint32_t next = !rc && value ? next_frame(c->frame) : 0;
     if (rc || value) {
         begin(c, &t, "init2");
         snt_ks(&t, "frame", ssr_frame_name(c->frame));
@@ -1122,7 +1118,7 @@ void ssr_core_init(SsrCore *c, const SsrOps *ops, const SsrConfig *config)
     c->phase = PhaseChannel;
     c->result = -1;
     c->started_ms = now(c);
-    c->frame = config->frame == 0 ? SSR_FRAME_DEFAULT : config->frame & SSR_FRAME_PAG ? 0 : config->frame & 7u;
+    c->frame = SSR_FRAME_META;
     c->status.frame = c->frame;
     SntText t;
     snt_start(&t, c->library_path, sizeof c->library_path);
